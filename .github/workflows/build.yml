@@ -417,6 +417,12 @@ jobs:
           ls -lh "$OUT_ZIP"
           sha256sum "$OUT_ZIP"
 
+          AK3_DIR="$GITHUB_WORKSPACE/dist/ak3-${VARIANT}"
+          rm -rf "$AK3_DIR"
+          mkdir -p "$AK3_DIR"
+          unzip -q "$OUT_ZIP" -d "$AK3_DIR"
+          test -f "$AK3_DIR/anykernel.sh"
+
       - name: Fetch matching manager APK
         if: matrix.has_manager == 'true'
         shell: bash
@@ -455,8 +461,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: garnet-${{ matrix.variant }}-AnyKernel3
-          path: dist/garnet-${{ matrix.variant }}-AnyKernel3.zip
+          path: dist/ak3-${{ matrix.variant }}/*
           if-no-files-found: error
+          compression-level: 9
 
       - name: Upload manager APK
         if: matrix.has_manager == 'true'
