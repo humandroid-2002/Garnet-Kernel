@@ -7,11 +7,79 @@ on:
         description: GitHub token con accesso ai repo kernel/modules
         required: false
         type: string
-      variants:
-        description: "Varianti: all oppure lista separata da virgole (es. Vanilla,KSU,KSUN_SUSFS)"
+      preset:
+        description: "Tutte (usa le caselle sotto) oppure una singola variante"
+        required: true
+        default: Tutte
+        type: choice
+        options:
+          - Tutte
+          - Vanilla
+          - KSU
+          - KSU_SUSFS
+          - KSUN
+          - KSUN_SUSFS
+          - BAKASU
+          - BAKASU_SUSFS
+          - SUKISU
+          - SUKISU_SUSFS
+          - FINASU
+          - FINASU_SUSFS
+      build_vanilla:
+        description: Vanilla (kernel pulito)
         required: false
-        default: all
-        type: string
+        default: true
+        type: boolean
+      build_ksu:
+        description: KSU
+        required: false
+        default: true
+        type: boolean
+      build_ksu_susfs:
+        description: KSU_SUSFS
+        required: false
+        default: true
+        type: boolean
+      build_ksun:
+        description: KSUN
+        required: false
+        default: true
+        type: boolean
+      build_ksun_susfs:
+        description: KSUN_SUSFS
+        required: false
+        default: true
+        type: boolean
+      build_bakasu:
+        description: BAKASU
+        required: false
+        default: true
+        type: boolean
+      build_bakasu_susfs:
+        description: BAKASU_SUSFS
+        required: false
+        default: true
+        type: boolean
+      build_sukisu:
+        description: SUKISU
+        required: false
+        default: true
+        type: boolean
+      build_sukisu_susfs:
+        description: SUKISU_SUSFS
+        required: false
+        default: true
+        type: boolean
+      build_finasu:
+        description: FINASU
+        required: false
+        default: true
+        type: boolean
+      build_finasu_susfs:
+        description: FINASU_SUSFS
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -53,16 +121,63 @@ jobs:
             exit 1
           fi
 
+      - name: Compose variant selection
+        id: selection
+        shell: bash
+        env:
+          PRESET: ${{ inputs.preset }}
+          BUILD_VANILLA: ${{ inputs.build_vanilla }}
+          BUILD_KSU: ${{ inputs.build_ksu }}
+          BUILD_KSU_SUSFS: ${{ inputs.build_ksu_susfs }}
+          BUILD_KSUN: ${{ inputs.build_ksun }}
+          BUILD_KSUN_SUSFS: ${{ inputs.build_ksun_susfs }}
+          BUILD_BAKASU: ${{ inputs.build_bakasu }}
+          BUILD_BAKASU_SUSFS: ${{ inputs.build_bakasu_susfs }}
+          BUILD_SUKISU: ${{ inputs.build_sukisu }}
+          BUILD_SUKISU_SUSFS: ${{ inputs.build_sukisu_susfs }}
+          BUILD_FINASU: ${{ inputs.build_finasu }}
+          BUILD_FINASU_SUSFS: ${{ inputs.build_finasu_susfs }}
+        run: |
+          set -euo pipefail
+          if [ "$PRESET" != "Tutte" ] && [ "$PRESET" != "all" ]; then
+            selected="$PRESET"
+          else
+            selected=""
+            append_variant() {
+              if [ "$1" = "true" ]; then
+                selected="${selected:+$selected,}$2"
+              fi
+            }
+            append_variant "$BUILD_VANILLA" Vanilla
+            append_variant "$BUILD_KSU" KSU
+            append_variant "$BUILD_KSU_SUSFS" KSU_SUSFS
+            append_variant "$BUILD_KSUN" KSUN
+            append_variant "$BUILD_KSUN_SUSFS" KSUN_SUSFS
+            append_variant "$BUILD_BAKASU" BAKASU
+            append_variant "$BUILD_BAKASU_SUSFS" BAKASU_SUSFS
+            append_variant "$BUILD_SUKISU" SUKISU
+            append_variant "$BUILD_SUKISU_SUSFS" SUKISU_SUSFS
+            append_variant "$BUILD_FINASU" FINASU
+            append_variant "$BUILD_FINASU_SUSFS" FINASU_SUSFS
+          fi
+          if [ -z "$selected" ]; then
+            echo "::error title=Nessuna variante::Seleziona una variante dal menu oppure spunta almeno una casella."
+            exit 1
+          fi
+          echo "variants=$selected" >> "$GITHUB_OUTPUT"
+          echo "Varianti scelte: $selected"
+
       - name: Resolve variants and managers
         id: resolve
         shell: bash
         env:
           GITHUB_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
           GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
+          SELECTED_VARIANTS: ${{ steps.selection.outputs.variants }}
         run: |
           set -euo pipefail
           python3 scripts/resolve_variants.py \
-            --variants "${{ inputs.variants }}" \
+            --variants "$SELECTED_VARIANTS" \
             --output "$GITHUB_OUTPUT"
 
       - name: Restore toolchains cache

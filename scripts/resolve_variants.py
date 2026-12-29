@@ -320,13 +320,16 @@ def resolve_release_manager(spec: dict):
 
 
 def resolve_manager(spec: dict):
-    if spec.get("release_only"):
-        return resolve_release_manager(spec)
-    try:
-        return resolve_run_manager(spec)
-    except Exception as exc:
-        print(f"WARNING: {spec['owner']}/{spec['repo']} latest CI run unavailable ({exc}); using release", file=sys.stderr)
-        return resolve_release_manager(spec)
+    return resolve_release_manager(spec)
+
+
+MANAGER_CACHE = {}
+
+
+def get_manager(manager_key: str):
+    if manager_key not in MANAGER_CACHE:
+        MANAGER_CACHE[manager_key] = resolve_manager(MANAGERS[manager_key])
+    return MANAGER_CACHE[manager_key]
 
 
 def build_entry(variant: str):
@@ -356,7 +359,7 @@ def build_entry(variant: str):
         }
 
     manager_key = vspec.get("manager_key", vspec["root_variant"])
-    manager = resolve_manager(MANAGERS[manager_key])
+    manager = get_manager(manager_key)
     root_repo = vspec.get("root_repo", MANAGERS[manager_key]["root_repo"])
     if "root_branch" in vspec or vspec.get("root_repo"):
         root_branch = vspec.get("root_branch", MANAGERS[manager_key]["root_branch"])

@@ -109,14 +109,30 @@ ensure_config_file() {
 }
 
 apply_ksu_susfs_driver_patch() {
-  local patch_file="$ASSETS_DIR/susfs/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
-  [ -f "$patch_file" ] || { printf '::error::Patch driver SUSFS mancante: %s\n' "$patch_file"; exit 1; }
-  log "Applicazione patch driver SUSFS per KernelSU"
-  if ! (cd "$ROOT_DIR" && patch --batch --forward --dry-run -p1 < "$patch_file" >/dev/null 2>&1); then
-    printf '::error::10_enable_susfs_for_ksu.patch non applicabile a %s\n' "$ROOT_DIR"
+  local patch_dir="$ASSETS_DIR/susfs/kernel_patches/KernelSU"
+  local patch_file=""
+  local candidate
+  local candidates=(
+    "$patch_dir/10_enable_susfs_for_ksu.patch"
+    "$patch_dir/10_enable_susfs_for_ksu_v3.3.2.patch"
+  )
+  for candidate in "${candidates[@]}"; do
+    [ -f "$candidate" ] || continue
+    if (cd "$ROOT_DIR" && patch --batch --forward --dry-run -p1 < "$candidate" >/dev/null 2>&1); then
+      patch_file="$candidate"
+      break
+    fi
+  done
+  if [ -z "$patch_file" ]; then
+    printf '::error::Nessuna patch driver SUSFS applicabile a %s\n' "$ROOT_DIR"
     exit 1
   fi
+  log "Applicazione patch driver SUSFS per KernelSU: $(basename "$patch_file")"
   (cd "$ROOT_DIR" && patch --batch --forward --no-backup-if-mismatch -p1 < "$patch_file" >/dev/null)
+  if find "$ROOT_DIR" -name '*.rej' -print -quit | grep -q .; then
+    printf '::error::Patch driver SUSFS applicata con file .rej in %s\n' "$ROOT_DIR"
+    exit 1
+  fi
   ok "Patch driver SUSFS applicata"
 }
 
