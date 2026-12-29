@@ -46,7 +46,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev libncurses-dev dwarves \
-            zip unzip cpio rsync lz4
+            zip unzip cpio rsync lz4 ccache
 
       - name: Restore toolchains cache
         id: cache-toolchains
@@ -109,6 +109,14 @@ jobs:
           path: ~/.cache/garnet-toolchains
           key: garnet-toolchains-android17-r563880c-v1
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: garnet-ccache-clean-v1-${{ github.run_id }}
+          restore-keys: |
+            garnet-ccache-clean-v1-
+
       - name: Clone pinned sources
         shell: bash
         env:
@@ -165,12 +173,27 @@ jobs:
           export BUILD_ROOT="$RUNNER_TEMP/garnet-build"
           export OUT_ZIP="$GITHUB_WORKSPACE/dist/garnet-clean-AnyKernel3.zip"
           export CLEAN=1
+          export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
+          export CCACHE_MAXSIZE=2G
+          export CCACHE_COMPRESS=true
+          export CCACHE_COMPRESSIONLEVEL=6
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          export CCACHE_NOHASHDIR=true
+          export CCACHE_COMPILERCHECK=content
+          export CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime
 
+          sed -i 's/CC=clang/CC="ccache clang"/g' "$GITHUB_WORKSPACE/src/AnyKernel3/build.sh"
           mkdir -p "$GITHUB_WORKSPACE/dist"
           bash "$GITHUB_WORKSPACE/src/AnyKernel3/build.sh"
 
           ls -lh "$OUT_ZIP"
           sha256sum "$OUT_ZIP"
+
+      - name: Show ccache statistics
+        if: always()
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ccache -s || true
 
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
