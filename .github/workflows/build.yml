@@ -1,0 +1,175 @@
+name: Build Clean Kernel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-clean-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KERNEL_REPO: humandroid-2002/android_kernel_xiaomi_sm7435
+  KERNEL_REF: 0a97cd25c00262fbeecb52cadcd11b4b53d9aca0
+  DEVTREE_REPO: humandroid-2002/android_kernel_xiaomi_sm7435-devicetrees
+  DEVTREE_REF: 96a97e643a7be431e43de4271e84b9735a86919c
+  MODULES_REPO: humandroid-2002/android_kernel_xiaomi_sm7435-modules
+  MODULES_REF: 8df9505199665ddd7c3a8e17f64a54e2ecf22195
+  ANYKERNEL3_REPO: humandroid-2002/AnyKernel3
+  ANYKERNEL3_REF: 442c8dde8c1ed251dacebdc084ab5ea7cb7c3f26
+
+jobs:
+  build-clean:
+    name: Clean kernel (AnyKernel3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/lib/jvm
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev libncurses-dev dwarves \
+            zip unzip cpio rsync lz4
+
+      - name: Restore toolchains cache
+        id: cache-toolchains
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/garnet-toolchains
+          key: garnet-toolchains-android17-r563880c-v1
+
+      - name: Download toolchains
+        if: steps.cache-toolchains.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TC="$HOME/.cache/garnet-toolchains"
+          mkdir -p "$TC"
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 300
+
+          fetch_aosp() {
+            local name="$1" repo="$2" ref="$3" path="$4"
+            local dest="$TC/$name"
+            local attempt
+            for attempt in 1 2 3; do
+              echo "==> Scarico $name (tentativo $attempt/3)"
+              rm -rf "$dest"
+              git init -q "$dest"
+              git -C "$dest" remote add origin "https://android.googlesource.com/$repo"
+              if git -C "$dest" fetch --depth 1 --filter=blob:none origin "$ref" \
+                && git -C "$dest" sparse-checkout init --cone \
+                && git -C "$dest" sparse-checkout set "$path" \
+                && git -C "$dest" checkout -q FETCH_HEAD; then
+                rm -rf "$dest/.git"
+                return 0
+              fi
+              sleep 15
+            done
+            echo "::error::Download toolchain fallito: $name"
+            return 1
+          }
+
+          fetch_aosp clang platform/prebuilts/clang/host/linux-x86 \
+            29182889399818f97baa65ea238c80e8117981eb clang-r563880c
+          fetch_aosp rust platform/prebuilts/rust-toolchain/linux-x86 \
+            fa2b1777b1f5c0471bb54ad4026feb1f6e94ea70 1.93.1
+          fetch_aosp clang-tools platform/prebuilts/clang-tools \
+            6d1683899a1fbb8e46424a231412b7cfe0151e28 linux-x86
+          fetch_aosp kernel-build-tools kernel/prebuilts/build-tools \
+            811c6e2938d53b3c318d7635b03931601a68c765 linux-x86
+
+          test -x "$TC/clang/clang-r563880c/bin/clang"
+          test -x "$TC/rust/1.93.1/bin/rustc"
+          test -d "$TC/clang-tools/linux-x86/bin"
+          test -x "$TC/kernel-build-tools/linux-x86/bin/depmod"
+          df -h /
+
+      - name: Save toolchains cache
+        if: steps.cache-toolchains.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/garnet-toolchains
+          key: garnet-toolchains-android17-r563880c-v1
+
+      - name: Clone pinned sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN || secrets.TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error title=Token mancante::Configura il secret GH_TOKEN con accesso in lettura ai repo kernel e modules."
+            exit 1
+          fi
+
+          SRC="$GITHUB_WORKSPACE/src"
+          rm -rf "$SRC"
+          mkdir -p "$SRC"
+
+          clone_pinned() {
+            local name="$1" repo="$2" ref="$3"
+            local dest="$SRC/$name"
+            local auth
+            echo "==> $name @ $ref"
+            git init -q "$dest"
+            git -C "$dest" remote add origin "https://github.com/$repo.git"
+            auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$dest" config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+            git -C "$dest" fetch --depth 1 origin "$ref"
+            git -C "$dest" checkout -q --detach FETCH_HEAD
+            echo "    $(git -C "$dest" rev-parse HEAD)"
+            rm -rf "$dest/.git"
+          }
+
+          clone_pinned sm7435 "$KERNEL_REPO" "$KERNEL_REF"
+          clone_pinned sm7435-devicetrees "$DEVTREE_REPO" "$DEVTREE_REF"
+          clone_pinned sm7435-modules "$MODULES_REPO" "$MODULES_REF"
+          clone_pinned AnyKernel3 "$ANYKERNEL3_REPO" "$ANYKERNEL3_REF"
+
+          test "$(realpath "$SRC/sm7435/arch/arm64/boot/dts/vendor")" = "$SRC/sm7435-devicetrees"
+          ls -ld "$SRC/sm7435/arch/arm64/boot/dts/vendor"
+          df -h /
+
+      - name: Build clean kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          TC="$HOME/.cache/garnet-toolchains"
+
+          export KERNEL_SRC="$GITHUB_WORKSPACE/src/sm7435"
+          export DEVTREE_SRC="$GITHUB_WORKSPACE/src/sm7435-devicetrees"
+          export EXT_SRC="$GITHUB_WORKSPACE/src/sm7435-modules"
+          export CLANG_BIN="$TC/clang/clang-r563880c/bin"
+          export CLANG_LIB="$TC/clang/clang-r563880c/lib"
+          export KERNEL_BUILD_TOOLS="$TC/kernel-build-tools/linux-x86"
+          export RUST_BIN="$TC/rust/1.93.1/bin"
+          export CLANG_TOOLS_BIN="$TC/clang-tools/linux-x86/bin"
+          export BUILD_ROOT="$RUNNER_TEMP/garnet-build"
+          export OUT_ZIP="$GITHUB_WORKSPACE/dist/garnet-clean-AnyKernel3.zip"
+          export CLEAN=1
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          bash "$GITHUB_WORKSPACE/src/AnyKernel3/build.sh"
+
+          ls -lh "$OUT_ZIP"
+          sha256sum "$OUT_ZIP"
+
+      - name: Upload AnyKernel3 zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: garnet-clean-AnyKernel3
+          path: dist/garnet-clean-AnyKernel3.zip
+          if-no-files-found: error
