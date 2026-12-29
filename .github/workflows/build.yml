@@ -7,6 +7,11 @@ on:
         description: GitHub token con accesso ai repo kernel/modules
         required: false
         type: string
+      variants:
+        description: "Varianti: all oppure lista separata da virgole (es. Vanilla,KSU,KSUN_SUSFS)"
+        required: false
+        default: all
+        type: string
 
 permissions:
   contents: read
@@ -26,27 +31,39 @@ env:
   ANYKERNEL3_REF: 442c8dde8c1ed251dacebdc084ab5ea7cb7c3f26
 
 jobs:
-  build-clean:
-    name: Clean kernel (AnyKernel3)
+  prepare:
+    name: Resolve variants and toolchains
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 120
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      count: ${{ steps.resolve.outputs.count }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Free disk space
+      - name: Check token
+        shell: bash
+        env:
+          GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/lib/jvm
-          sudo apt-get clean
-          df -h /
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error title=Token mancante::Configura inputs.token o il secret GH_TOKEN/TOKEN."
+            exit 1
+          fi
 
-      - name: Install build dependencies
+      - name: Resolve variants and managers
+        id: resolve
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
+          GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc bison flex libssl-dev libelf-dev libncurses-dev dwarves \
-            zip unzip cpio rsync lz4 ccache
+          set -euo pipefail
+          python3 scripts/resolve_variants.py \
+            --variants "${{ inputs.variants }}" \
+            --output "$GITHUB_OUTPUT"
 
       - name: Restore toolchains cache
         id: cache-toolchains
@@ -109,22 +126,57 @@ jobs:
           path: ~/.cache/garnet-toolchains
           key: garnet-toolchains-android17-r563880c-v1
 
+  build:
+    name: ${{ matrix.variant }} (AnyKernel3)
+    needs: prepare
+    if: needs.prepare.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/lib/jvm
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev libncurses-dev dwarves \
+            zip unzip cpio rsync lz4 ccache
+
+      - name: Restore toolchains cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/garnet-toolchains
+          key: garnet-toolchains-android17-r563880c-v1
+          fail-on-cache-miss: true
+
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: garnet-ccache-clean-v1-${{ github.run_id }}
+          key: garnet-ccache-v2-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
-            garnet-ccache-clean-v1-
+            garnet-ccache-v2-${{ matrix.variant }}-
+            garnet-ccache-v2-
 
-      - name: Clone pinned sources
+      - name: Clone pinned kernel sources
         shell: bash
         env:
           GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error title=Token mancante::Configura il secret GH_TOKEN con accesso in lettura ai repo kernel e modules."
+            echo "::error title=Token mancante::Configura inputs.token o il secret GH_TOKEN/TOKEN."
             exit 1
           fi
 
@@ -133,7 +185,7 @@ jobs:
           mkdir -p "$SRC"
 
           clone_pinned() {
-            local name="$1" repo="$2" ref="$3"
+            local name="$1" repo="$2" ref="$3" keep_git="${4:-false}"
             local dest="$SRC/$name"
             local auth
             echo "==> $name @ $ref"
@@ -144,23 +196,84 @@ jobs:
             git -C "$dest" fetch --depth 1 origin "$ref"
             git -C "$dest" checkout -q --detach FETCH_HEAD
             echo "    $(git -C "$dest" rev-parse HEAD)"
-            rm -rf "$dest/.git"
+            git -C "$dest" config --unset-all http.https://github.com/.extraheader || true
+            if [ "$keep_git" != "true" ]; then
+              rm -rf "$dest/.git"
+            fi
           }
 
-          clone_pinned sm7435 "$KERNEL_REPO" "$KERNEL_REF"
-          clone_pinned sm7435-devicetrees "$DEVTREE_REPO" "$DEVTREE_REF"
-          clone_pinned sm7435-modules "$MODULES_REPO" "$MODULES_REF"
-          clone_pinned AnyKernel3 "$ANYKERNEL3_REPO" "$ANYKERNEL3_REF"
+          clone_pinned sm7435 "$KERNEL_REPO" "$KERNEL_REF" true
+          clone_pinned sm7435-devicetrees "$DEVTREE_REPO" "$DEVTREE_REF" false
+          clone_pinned sm7435-modules "$MODULES_REPO" "$MODULES_REF" false
+          clone_pinned AnyKernel3 "$ANYKERNEL3_REPO" "$ANYKERNEL3_REF" false
 
           test "$(realpath "$SRC/sm7435/arch/arm64/boot/dts/vendor")" = "$SRC/sm7435-devicetrees"
           ls -ld "$SRC/sm7435/arch/arm64/boot/dts/vendor"
           df -h /
 
-      - name: Build clean kernel
+      - name: Clone root manager source
+        if: matrix.enable_ksu == 'true'
         shell: bash
+        env:
+          GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
+          ROOT_REPO: ${{ matrix.root_repo }}
+          ROOT_REF: ${{ matrix.root_ref }}
+        run: |
+          set -euo pipefail
+          [ -n "$ROOT_REPO" ] || { echo "::error::root_repo mancante"; exit 1; }
+          [ -n "$ROOT_REF" ] || { echo "::error::root_ref mancante"; exit 1; }
+          dest="$GITHUB_WORKSPACE/src/KernelSU"
+          rm -rf "$dest"
+          git init -q "$dest"
+          git -C "$dest" remote add origin "https://github.com/$ROOT_REPO.git"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -C "$dest" config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          echo "==> $ROOT_REPO @ $ROOT_REF"
+          git -C "$dest" fetch --filter=blob:none --tags origin "$ROOT_REF"
+          git -C "$dest" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$dest" rev-parse HEAD)" = "$ROOT_REF"
+          git -C "$dest" config --unset-all http.https://github.com/.extraheader || true
+          echo "    $(git -C "$dest" rev-parse HEAD)"
+
+      - name: Apply kernel features
+        shell: bash
+        env:
+          ROOT_VARIANT: ${{ matrix.root_variant }}
+          ENABLE_KSU: ${{ matrix.enable_ksu }}
+          ENABLE_SUSFS: ${{ matrix.susfs }}
+          MANAGER_VERSION: ${{ matrix.manager_version }}
+          FINASU_CERT_SIZE: ${{ matrix.finasu_cert_size }}
+          FINASU_CERT_HASH: ${{ matrix.finasu_cert_hash }}
+          SKIP_INCOMPATIBLE: "false"
+          STATUS_ENV: ${{ github.workspace }}/status.env
+        run: |
+          set -euo pipefail
+          export SUMMARY_FILE="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          export KERNEL_SRC="$GITHUB_WORKSPACE/src/sm7435"
+          export ROOT_DIR="$GITHUB_WORKSPACE/src/KernelSU"
+          export ANYKERNEL3_DIR="$GITHUB_WORKSPACE/src/AnyKernel3"
+          export USE_ZRAM=true
+          export USE_BBG=true
+          export USE_NET_ENHANCE=false
+          export USE_REKERNEL=false
+          export USE_NOMOUNT=false
+          export USE_KPM=false
+          export CVE_PATCH=false
+          export SUPP_OP=false
+          export DROIDSPACES=off
+          bash scripts/apply_features.sh
+
+      - name: Build kernel and AnyKernel3
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
           TC="$HOME/.cache/garnet-toolchains"
+          test -x "$TC/clang/clang-r563880c/bin/clang"
+          test -x "$TC/rust/1.93.1/bin/rustc"
+          test -d "$TC/clang-tools/linux-x86/bin"
+          test -x "$TC/kernel-build-tools/linux-x86/bin/depmod"
 
           export KERNEL_SRC="$GITHUB_WORKSPACE/src/sm7435"
           export DEVTREE_SRC="$GITHUB_WORKSPACE/src/sm7435-devicetrees"
@@ -171,7 +284,7 @@ jobs:
           export RUST_BIN="$TC/rust/1.93.1/bin"
           export CLANG_TOOLS_BIN="$TC/clang-tools/linux-x86/bin"
           export BUILD_ROOT="$RUNNER_TEMP/garnet-build"
-          export OUT_ZIP="$GITHUB_WORKSPACE/dist/garnet-clean-AnyKernel3.zip"
+          export OUT_ZIP="$GITHUB_WORKSPACE/dist/garnet-${VARIANT}-AnyKernel3.zip"
           export CLEAN=1
           export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
           export CCACHE_MAXSIZE=2G
@@ -189,6 +302,34 @@ jobs:
           ls -lh "$OUT_ZIP"
           sha256sum "$OUT_ZIP"
 
+      - name: Fetch matching manager APK
+        if: matrix.has_manager == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
+          MANAGER_SOURCE: ${{ matrix.manager_source }}
+          MANAGER_OWNER: ${{ matrix.manager_owner }}
+          MANAGER_REPO: ${{ matrix.manager_repo }}
+          MANAGER_ARTIFACTS: ${{ matrix.manager_artifacts }}
+          MANAGER_RELEASE_URL: ${{ matrix.manager_release_url }}
+          MANAGER_RELEASE_ASSET: ${{ matrix.manager_release_asset }}
+          MANAGER_VERSION: ${{ matrix.manager_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITHUB_TOKEN:-}" ]; then
+            echo "::error title=Token mancante::Token richiesto per scaricare il manager."
+            exit 1
+          fi
+          python3 scripts/fetch_manager.py \
+            --owner "$MANAGER_OWNER" \
+            --repo "$MANAGER_REPO" \
+            --source "$MANAGER_SOURCE" \
+            --artifacts "$MANAGER_ARTIFACTS" \
+            --release-url "$MANAGER_RELEASE_URL" \
+            --release-asset "$MANAGER_RELEASE_ASSET" \
+            --expected-version "$MANAGER_VERSION" \
+            --output-dir "$GITHUB_WORKSPACE/dist/managers"
+
       - name: Show ccache statistics
         if: always()
         env:
@@ -198,6 +339,14 @@ jobs:
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: garnet-clean-AnyKernel3
-          path: dist/garnet-clean-AnyKernel3.zip
+          name: garnet-${{ matrix.variant }}-AnyKernel3
+          path: dist/garnet-${{ matrix.variant }}-AnyKernel3.zip
+          if-no-files-found: error
+
+      - name: Upload manager APK
+        if: matrix.has_manager == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: garnet-${{ matrix.variant }}-manager
+          path: dist/managers/*.apk
           if-no-files-found: error
