@@ -352,13 +352,19 @@ apply_susfs() {
   if config_defined CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER; then
     set_config CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER y
   fi
-  if config_defined CONFIG_KSU_HOOK_SUSFS_INLINE && \
-     [ -f "$ROOT_DIR/kernel/tools/check_susfs_inline.sh" ] && \
-     bash "$ROOT_DIR/kernel/tools/check_susfs_inline.sh" "$KERNEL_SRC" >/dev/null 2>&1; then
-    set_config CONFIG_KSU_HOOK_SUSFS_INLINE y
-    ok "SUSFS inline hook abilitato"
+  if config_defined CONFIG_KSU_HOOK_SUSFS_INLINE; then
+    if [ -f "$ROOT_DIR/kernel/tools/check_susfs_inline.sh" ]; then
+      if bash "$ROOT_DIR/kernel/tools/check_susfs_inline.sh" "$KERNEL_SRC" >/dev/null 2>&1; then
+        set_config CONFIG_KSU_HOOK_SUSFS_INLINE y
+        ok "SUSFS inline hook abilitato"
+      else
+        warn "SUSFS inline hook non compatibile con questo kernel: fallback Tracepoint"
+      fi
+    else
+      log "SUSFS inline hook non supportato da ${ROOT_VARIANT}: uso Tracepoint"
+    fi
   else
-    warn "SUSFS inline hook non disponibile: fallback Tracepoint"
+    log "SUSFS inline hook non previsto da ${ROOT_VARIANT}: uso Tracepoint"
   fi
 
   rm -rf "$wrapper" "$backup_selinux"

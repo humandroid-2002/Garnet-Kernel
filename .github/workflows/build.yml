@@ -108,7 +108,7 @@ jobs:
       count: ${{ steps.resolve.outputs.count }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Check token
         shell: bash
@@ -182,7 +182,7 @@ jobs:
 
       - name: Restore toolchains cache
         id: cache-toolchains
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/garnet-toolchains
           key: garnet-toolchains-android17-r563880c-v1
@@ -236,7 +236,7 @@ jobs:
 
       - name: Save toolchains cache
         if: steps.cache-toolchains.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/garnet-toolchains
           key: garnet-toolchains-android17-r563880c-v1
@@ -252,7 +252,7 @@ jobs:
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Free disk space
         run: |
@@ -269,14 +269,14 @@ jobs:
             zip unzip cpio rsync lz4 ccache
 
       - name: Restore toolchains cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/garnet-toolchains
           key: garnet-toolchains-android17-r563880c-v1
           fail-on-cache-miss: true
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/.ccache
           key: garnet-ccache-v2-${{ matrix.variant }}-${{ github.run_id }}
@@ -452,7 +452,7 @@ jobs:
         run: ccache -s || true
 
       - name: Upload AnyKernel3 zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: garnet-${{ matrix.variant }}-AnyKernel3
           path: dist/garnet-${{ matrix.variant }}-AnyKernel3.zip
@@ -460,7 +460,7 @@ jobs:
 
       - name: Upload manager APK
         if: matrix.has_manager == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: garnet-${{ matrix.variant }}-manager
           path: dist/managers/*.apk
