@@ -90,11 +90,6 @@ on:
         required: false
         default: true
         type: boolean
-      use_min_kdp:
-        description: "min_kdp (WiFi/Bluetooth 6.6)"
-        required: false
-        default: true
-        type: boolean
       use_net_enhance:
         description: "Network enhance (BBRv3/Netfilter/Qdisc/CIFS)"
         required: false
@@ -117,11 +112,6 @@ on:
         type: boolean
       cve_2026_43499_patch:
         description: "CVE-2026-43499"
-        required: false
-        default: false
-        type: boolean
-      supp_op:
-        description: "OnePlus HMBird patch"
         required: false
         default: false
         type: boolean
@@ -424,12 +414,10 @@ jobs:
           ENABLE_SUSFS: ${{ matrix.susfs }}
           USE_ZRAM: ${{ inputs.use_zram }}
           USE_BBG: ${{ inputs.use_bbg }}
-          USE_MIN_KDP: ${{ inputs.use_min_kdp }}
           USE_NET_ENHANCE: ${{ inputs.use_net_enhance }}
           USE_REKERNEL: ${{ inputs.use_rekernel }}
           USE_NOMOUNT: ${{ inputs.use_nomount }}
           CVE_PATCH: ${{ inputs.cve_2026_43499_patch }}
-          SUPP_OP: ${{ inputs.supp_op }}
           DROIDSPACES: ${{ inputs.droidspaces }}
           DROIDSPACES_NTSYNC: ${{ inputs.droidspaces_ntsync }}
         run: python3 scripts/fetch_features.py --output "$FEATURES_DIR"
@@ -448,13 +436,11 @@ jobs:
           KERNEL_VERSION: "6.6"
           USE_ZRAM: ${{ inputs.use_zram }}
           USE_BBG: ${{ inputs.use_bbg }}
-          USE_MIN_KDP: ${{ inputs.use_min_kdp }}
           USE_NET_ENHANCE: ${{ inputs.use_net_enhance }}
           USE_REKERNEL: ${{ inputs.use_rekernel }}
           USE_NOMOUNT: ${{ inputs.use_nomount }}
           USE_KPM: ${{ inputs.use_kpm }}
           CVE_PATCH: ${{ inputs.cve_2026_43499_patch }}
-          SUPP_OP: ${{ inputs.supp_op }}
           DROIDSPACES: ${{ inputs.droidspaces }}
           DROIDSPACES_NTSYNC: ${{ inputs.droidspaces_ntsync }}
           SKIP_INCOMPATIBLE: ${{ inputs.skip_incompatible }}

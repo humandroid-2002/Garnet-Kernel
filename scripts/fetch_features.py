@@ -21,16 +21,14 @@ def needed_sources():
     enable_susfs = env_true("ENABLE_SUSFS")
     use_zram = env_true("USE_ZRAM", True)
     use_bbg = env_true("USE_BBG", True)
-    use_min_kdp = env_true("USE_MIN_KDP", True)
     use_net = env_true("USE_NET_ENHANCE")
     use_rekernel = env_true("USE_REKERNEL")
     use_nomount = env_true("USE_NOMOUNT")
     cve = env_true("CVE_PATCH") or env_true("CVE_2026_43499_PATCH")
-    supp_op = env_true("SUPP_OP")
     droidspaces = os.environ.get("DROIDSPACES", "off").strip()
     ntsync = env_true("DROIDSPACES_NTSYNC")
 
-    if use_zram or cve or supp_op or use_net:
+    if use_zram or cve or use_net:
         names.add("anykernel")
     if enable_susfs:
         names.add("action_build")
@@ -39,7 +37,7 @@ def needed_sources():
         names.add("sukisu_patch")
     if use_bbg:
         names.add("bbg")
-    if use_min_kdp or use_net or (droidspaces != "off" and ntsync):
+    if use_net or (droidspaces != "off" and ntsync):
         names.add("kernel_patches")
     if droidspaces != "off":
         names.add("droidspaces")

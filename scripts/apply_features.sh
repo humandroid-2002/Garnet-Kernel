@@ -25,13 +25,11 @@ ENABLE_KSU="${ENABLE_KSU:-true}"
 ENABLE_SUSFS="${ENABLE_SUSFS:-false}"
 USE_ZRAM="${USE_ZRAM:-true}"
 USE_BBG="${USE_BBG:-true}"
-USE_MIN_KDP="${USE_MIN_KDP:-true}"
 USE_NET_ENHANCE="${USE_NET_ENHANCE:-false}"
 USE_REKERNEL="${USE_REKERNEL:-false}"
 USE_NOMOUNT="${USE_NOMOUNT:-false}"
 USE_KPM="${USE_KPM:-false}"
 CVE_PATCH="${CVE_PATCH:-false}"
-SUPP_OP="${SUPP_OP:-false}"
 DROIDSPACES="${DROIDSPACES:-off}"
 DROIDSPACES_NTSYNC="${DROIDSPACES_NTSYNC:-false}"
 FINASU_CERT_SIZE="${FINASU_CERT_SIZE:-}"
@@ -906,16 +904,6 @@ apply_cve() {
   applied CVE_PATCH "CVE-2026-43499"
 }
 
-apply_supp_op() {
-  [ "$SUPP_OP" = "true" ] || { log "supp_op disabilitato: salto"; return 0; }
-  log "Applicazione hmbird_patch (supp_op)"
-  local hmbird="$FEATURES_DIR/sources/anykernel/hmbird_patch.c"
-  [ -f "$hmbird" ] || { skip_feature "supp_op" SUPP_OP "hmbird_patch.c mancante"; return 0; }
-  cp "$hmbird" "$KERNEL_SRC/hmbird_patch.c"
-  ensure_line "$KERNEL_SRC/Makefile" 'obj-y += hmbird_patch.o'
-  applied SUPP_OP "OnePlus HMBird patch"
-}
-
 apply_kpm() {
   [ "$USE_KPM" = "true" ] || { log "KPM disabilitato: salto"; return 0; }
   log "Applicazione KPM"
@@ -931,35 +919,6 @@ apply_kpm() {
   fi
   set_config CONFIG_KPM y
   applied KPM "KPM"
-}
-
-apply_min_kdp() {
-  [ "$USE_MIN_KDP" = "true" ] || { log "min_kdp disabilitato: salto"; return 0; }
-  log "Applicazione compatibilità 6.6 WiFi/Bluetooth (min_kdp)"
-  local min_kdp_src="$FEATURES_DIR/sources/kernel_patches/samsung/min_kdp"
-  local src_c="$min_kdp_src/min_kdp.c"
-  local src_patch="$min_kdp_src/add-min_kdp-symbols.patch"
-  if [ ! -f "$src_c" ] || [ ! -f "$src_patch" ]; then
-    skip_feature "min_kdp" MIN_KDP "sorgenti min_kdp mancanti"
-    return 0
-  fi
-  if [ -f "$KERNEL_SRC/android/abi_gki_aarch64_galaxy" ]; then
-    ensure_line "$KERNEL_SRC/android/abi_gki_aarch64_galaxy" 'kdp_set_cred_non_rcu'
-    ensure_line "$KERNEL_SRC/android/abi_gki_aarch64_galaxy" 'kdp_usecount_dec_and_test'
-    ensure_line "$KERNEL_SRC/android/abi_gki_aarch64_galaxy" 'kdp_usecount_inc'
-  fi
-  if (cd "$KERNEL_SRC" && patch --batch --forward --dry-run -p1 < "$src_patch" >/dev/null 2>&1); then
-    (cd "$KERNEL_SRC" && patch --batch --forward --no-backup-if-mismatch -p1 < "$src_patch" >/dev/null)
-    ok "simboli min_kdp aggiunti a abi_gki_aarch64.stg"
-  else
-    warn "min_kdp symbols patch non applicabile: continuo senza aggiornare abi_gki_aarch64.stg"
-  fi
-  cp "$src_c" "$KERNEL_SRC/drivers/min_kdp.c"
-  ensure_line "$KERNEL_SRC/drivers/Makefile" 'obj-y += min_kdp.o'
-  if [ -f "$KERNEL_SRC/android/abi_gki_aarch64_xiaomi" ]; then
-    ensure_line "$KERNEL_SRC/android/abi_gki_aarch64_xiaomi" 'device_find_any_child'
-  fi
-  applied MIN_KDP "min_kdp (WiFi/Bluetooth 6.6)"
 }
 
 log "Avvio integrazione feature in $KERNEL_SRC"
@@ -981,8 +940,6 @@ apply_net_enhance
 apply_rekernel
 apply_nomount
 apply_cve
-apply_supp_op
-apply_min_kdp
 
 if [ "$ENABLE_KSU" = "true" ]; then
   grep -qx 'CONFIG_KSU=y' "$DEFCONFIG" || { printf '::error::Verifica finale fallita: CONFIG_KSU=y assente\n'; exit 1; }
