@@ -23,6 +23,19 @@ USER_AGENT = "Garnet-Kernel-Build"
 TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 
 
+class _StripAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        if urllib.parse.urlparse(newurl).hostname != urllib.parse.urlparse(req.full_url).hostname:
+            new_req.remove_header("Authorization")
+        return new_req
+
+
+OPENER = urllib.request.build_opener(_StripAuthOnRedirect())
+
+
 def request(url, dest=None):
     headers = {
         "Accept": "application/vnd.github+json",
@@ -35,7 +48,7 @@ def request(url, dest=None):
     for attempt in range(1, 4):
         req = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with OPENER.open(req, timeout=60) as resp:
                 if dest is not None:
                     with open(dest, "wb") as out:
                         while True:

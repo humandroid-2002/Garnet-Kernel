@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import datetime
 import json
 import os
 import re
@@ -252,15 +253,14 @@ def inspect_artifact(spec: dict, artifact: dict, need_cert: bool):
     return version, cert, chosen
 
 
-def resolve_run_manager(spec: dict):
-    run, active = find_latest_run(spec)
+def build_run_manager(spec: dict, run: dict, active: dict):
+    owner, repo = spec["owner"], spec["repo"]
     artifact = active[spec["version_artifact"]]
     version, cert, chosen = inspect_artifact(spec, artifact, bool(spec.get("needs_cert")))
     artifacts = []
     for name in spec["include_artifacts"]:
         if name in active:
             artifacts.append(f"{active[name]['id']}:{name}")
-    owner, repo = spec["owner"], spec["repo"]
     print(
         f"{owner}/{repo}: run={run['id']} head={run['head_sha']} "
         f"manager={version} apk={chosen} artifacts={','.join(artifacts)}",
@@ -283,9 +283,8 @@ def resolve_run_manager(spec: dict):
     }
 
 
-def resolve_release_manager(spec: dict):
+def build_release_manager(spec: dict, rel: dict):
     owner, repo = spec["owner"], spec["repo"]
-    rel = get_json(f"{API}/repos/{owner}/{repo}/releases/latest")
     asset = choose_release_asset(rel.get("assets", []), spec)
     version = parse_manager_version(asset["name"])
     if not version:
@@ -319,8 +318,57 @@ def resolve_release_manager(spec: dict):
     }
 
 
+def candidate_time(value: str):
+    if not value:
+        return None
+    return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
 def resolve_manager(spec: dict):
-    return resolve_release_manager(spec)
+    candidates = []
+    owner, repo = spec["owner"], spec["repo"]
+    if not spec.get("release_only"):
+        try:
+            run, active = find_latest_run(spec)
+            run_time = candidate_time(
+                run.get("created_at") or run.get("run_started_at") or run.get("updated_at")
+            )
+            candidates.append(
+                {"kind": "run", "time": run_time, "run": run, "active": active}
+            )
+        except Exception as exc:
+            print(
+                f"WARNING: {owner}/{repo} latest CI run unavailable ({exc}); trying release",
+                file=sys.stderr,
+            )
+    try:
+        rel = get_json(f"{API}/repos/{owner}/{repo}/releases/latest")
+        release_time = candidate_time(rel.get("published_at") or rel.get("created_at"))
+        candidates.append({"kind": "release", "time": release_time, "release": rel})
+    except Exception as exc:
+        if not candidates:
+            raise
+        print(
+            f"WARNING: {owner}/{repo} latest release unavailable ({exc}); using CI run",
+            file=sys.stderr,
+        )
+    if not candidates:
+        raise RuntimeError(f"no manager source available for {owner}/{repo}")
+    floor = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    candidates.sort(key=lambda item: item["time"] or floor, reverse=True)
+    last_error = None
+    for candidate in candidates:
+        try:
+            if candidate["kind"] == "run":
+                return build_run_manager(spec, candidate["run"], candidate["active"])
+            return build_release_manager(spec, candidate["release"])
+        except Exception as exc:
+            last_error = exc
+            print(
+                f"WARNING: {owner}/{repo} {candidate['kind']} manager unavailable ({exc}); trying older source",
+                file=sys.stderr,
+            )
+    raise RuntimeError(f"no usable manager source for {owner}/{repo}: {last_error}")
 
 
 MANAGER_CACHE = {}
@@ -361,11 +409,8 @@ def build_entry(variant: str):
     manager_key = vspec.get("manager_key", vspec["root_variant"])
     manager = get_manager(manager_key)
     root_repo = vspec.get("root_repo", MANAGERS[manager_key]["root_repo"])
-    if "root_branch" in vspec or vspec.get("root_repo"):
-        root_branch = vspec.get("root_branch", MANAGERS[manager_key]["root_branch"])
-        root_ref = resolve_branch_head(root_repo, root_branch)
-    else:
-        root_ref = manager["manager_commit"]
+    root_branch = vspec.get("root_branch", MANAGERS[manager_key]["root_branch"])
+    root_ref = resolve_branch_head(root_repo, root_branch)
 
     entry = {
         "variant": variant,
