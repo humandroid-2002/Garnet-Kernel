@@ -80,6 +80,71 @@ on:
         required: false
         default: true
         type: boolean
+      use_zram:
+        description: "ZRAM (LZ4K/LZ4KD/OPlus)"
+        required: false
+        default: true
+        type: boolean
+      use_bbg:
+        description: "Baseband Guard"
+        required: false
+        default: true
+        type: boolean
+      use_min_kdp:
+        description: "min_kdp (WiFi/Bluetooth 6.6)"
+        required: false
+        default: true
+        type: boolean
+      use_net_enhance:
+        description: "Network enhance (BBRv3/Netfilter/Qdisc/CIFS)"
+        required: false
+        default: false
+        type: boolean
+      use_rekernel:
+        description: "Re-Kernel"
+        required: false
+        default: false
+        type: boolean
+      use_nomount:
+        description: "NoMount"
+        required: false
+        default: false
+        type: boolean
+      use_kpm:
+        description: "KPM"
+        required: false
+        default: false
+        type: boolean
+      cve_2026_43499_patch:
+        description: "CVE-2026-43499"
+        required: false
+        default: false
+        type: boolean
+      supp_op:
+        description: "OnePlus HMBird patch"
+        required: false
+        default: false
+        type: boolean
+      droidspaces:
+        description: "Droidspaces kABI slot"
+        required: false
+        default: "off"
+        type: choice
+        options:
+          - "off"
+          - "123"
+          - "345"
+          - "678"
+      droidspaces_ntsync:
+        description: "NTSync (richiede Droidspaces)"
+        required: false
+        default: false
+        type: boolean
+      skip_incompatible:
+        description: "Salta feature incompatibili invece di fallire"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -350,16 +415,49 @@ jobs:
           git -C "$dest" config --unset-all http.https://github.com/.extraheader || true
           echo "    $(git -C "$dest" rev-parse HEAD)"
 
+      - name: Fetch latest feature sources
+        shell: bash
+        env:
+          FEATURES_DIR: ${{ github.workspace }}/features
+          ANDROID_VERSION: android15
+          KERNEL_VERSION: "6.6"
+          ENABLE_SUSFS: ${{ matrix.susfs }}
+          USE_ZRAM: ${{ inputs.use_zram }}
+          USE_BBG: ${{ inputs.use_bbg }}
+          USE_MIN_KDP: ${{ inputs.use_min_kdp }}
+          USE_NET_ENHANCE: ${{ inputs.use_net_enhance }}
+          USE_REKERNEL: ${{ inputs.use_rekernel }}
+          USE_NOMOUNT: ${{ inputs.use_nomount }}
+          CVE_PATCH: ${{ inputs.cve_2026_43499_patch }}
+          SUPP_OP: ${{ inputs.supp_op }}
+          DROIDSPACES: ${{ inputs.droidspaces }}
+          DROIDSPACES_NTSYNC: ${{ inputs.droidspaces_ntsync }}
+        run: python3 scripts/fetch_features.py --output "$FEATURES_DIR"
+
       - name: Apply kernel features
         shell: bash
         env:
+          FEATURES_DIR: ${{ github.workspace }}/features
           ROOT_VARIANT: ${{ matrix.root_variant }}
           ENABLE_KSU: ${{ matrix.enable_ksu }}
           ENABLE_SUSFS: ${{ matrix.susfs }}
           MANAGER_VERSION: ${{ matrix.manager_version }}
           FINASU_CERT_SIZE: ${{ matrix.finasu_cert_size }}
           FINASU_CERT_HASH: ${{ matrix.finasu_cert_hash }}
-          SKIP_INCOMPATIBLE: "false"
+          ANDROID_VERSION: android15
+          KERNEL_VERSION: "6.6"
+          USE_ZRAM: ${{ inputs.use_zram }}
+          USE_BBG: ${{ inputs.use_bbg }}
+          USE_MIN_KDP: ${{ inputs.use_min_kdp }}
+          USE_NET_ENHANCE: ${{ inputs.use_net_enhance }}
+          USE_REKERNEL: ${{ inputs.use_rekernel }}
+          USE_NOMOUNT: ${{ inputs.use_nomount }}
+          USE_KPM: ${{ inputs.use_kpm }}
+          CVE_PATCH: ${{ inputs.cve_2026_43499_patch }}
+          SUPP_OP: ${{ inputs.supp_op }}
+          DROIDSPACES: ${{ inputs.droidspaces }}
+          DROIDSPACES_NTSYNC: ${{ inputs.droidspaces_ntsync }}
+          SKIP_INCOMPATIBLE: ${{ inputs.skip_incompatible }}
           STATUS_ENV: ${{ github.workspace }}/status.env
         run: |
           set -euo pipefail
@@ -367,15 +465,6 @@ jobs:
           export KERNEL_SRC="$GITHUB_WORKSPACE/src/sm7435"
           export ROOT_DIR="$GITHUB_WORKSPACE/src/KernelSU"
           export ANYKERNEL3_DIR="$GITHUB_WORKSPACE/src/AnyKernel3"
-          export USE_ZRAM=true
-          export USE_BBG=true
-          export USE_NET_ENHANCE=false
-          export USE_REKERNEL=false
-          export USE_NOMOUNT=false
-          export USE_KPM=false
-          export CVE_PATCH=false
-          export SUPP_OP=false
-          export DROIDSPACES=off
           bash scripts/apply_features.sh
 
       - name: Build kernel and AnyKernel3

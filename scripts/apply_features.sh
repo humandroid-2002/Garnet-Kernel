@@ -2,7 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-ASSETS_DIR="${ASSETS_DIR:-$SCRIPT_DIR/../assets}"
+FEATURES_DIR_WAS_SET="${FEATURES_DIR:+true}"
+FEATURES_DIR="${FEATURES_DIR:-/tmp/garnet-features}"
 KERNEL_SRC="${KERNEL_SRC:?KERNEL_SRC is required}"
 DEFCONFIG="$KERNEL_SRC/arch/arm64/configs/gki_defconfig"
 
@@ -24,6 +25,7 @@ ENABLE_KSU="${ENABLE_KSU:-true}"
 ENABLE_SUSFS="${ENABLE_SUSFS:-false}"
 USE_ZRAM="${USE_ZRAM:-true}"
 USE_BBG="${USE_BBG:-true}"
+USE_MIN_KDP="${USE_MIN_KDP:-true}"
 USE_NET_ENHANCE="${USE_NET_ENHANCE:-false}"
 USE_REKERNEL="${USE_REKERNEL:-false}"
 USE_NOMOUNT="${USE_NOMOUNT:-false}"
@@ -109,7 +111,7 @@ ensure_config_file() {
 }
 
 apply_ksu_susfs_driver_patch() {
-  local patch_dir="$ASSETS_DIR/susfs/kernel_patches/KernelSU"
+  local patch_dir="$FEATURES_DIR/sources/susfs/kernel_patches/KernelSU"
   local patch_file=""
   local candidate
   local candidates=(
@@ -266,10 +268,11 @@ apply_common_config() {
 apply_susfs() {
   [ "$ENABLE_SUSFS" = "true" ] || { log "SUSFS disabilitato: salto"; return 0; }
   log "Applicazione SUSFS (${ANDROID_VERSION}-${KERNEL_VERSION})"
-  local apply_script="$ASSETS_DIR/susfs/apply.sh"
-  local patch_file="$ASSETS_DIR/susfs/kernel_patches/50_add_susfs_in_gki-${ANDROID_VERSION}-${KERNEL_VERSION}.patch"
+  local apply_script="$SCRIPT_DIR/susfs_fixes/apply.sh"
+  local susfs_src="$FEATURES_DIR/sources/susfs"
+  local patch_file="$susfs_src/kernel_patches/50_add_susfs_in_gki-${ANDROID_VERSION}-${KERNEL_VERSION}.patch"
   if [ ! -f "$apply_script" ] || [ ! -f "$patch_file" ]; then
-    skip_feature "SUSFS" SUSFS "asset SUSFS mancanti"
+    skip_feature "SUSFS" SUSFS "sorgenti SUSFS mancanti"
     return 0
   fi
 
@@ -291,8 +294,8 @@ apply_susfs() {
         OS_PATCH_LEVEL="$OS_PATCH_LEVEL" \
         SUB_LEVEL="$SUB_LEVEL" \
         KERNEL_ROOT="$wrapper" \
-        SUSFS4KSU="$ASSETS_DIR/susfs" \
-        KERNEL_PATCHES="$ASSETS_DIR/susfs/kernel_patches" \
+        SUSFS4KSU="$susfs_src" \
+        KERNEL_PATCHES="$FEATURES_DIR/sources/kernel_patches" \
         LEGACY_SUKISU_CONFIG="" \
         bash "$apply_script"
   )
@@ -318,7 +321,11 @@ apply_susfs() {
     return 0
   fi
 
-  local unicode_patch="$ASSETS_DIR/susfs/unicode_bypass_fix_6.1+.patch"
+  local unicode_name="unicode_bypass_fix_6.1+.patch"
+  case "$KERNEL_VERSION" in
+    5.10|5.15) unicode_name="unicode_bypass_fix_6.1-.patch" ;;
+  esac
+  local unicode_patch="$FEATURES_DIR/sources/action_build/patches/$unicode_name"
   if [ -f "$unicode_patch" ]; then
     if (cd "$KERNEL_SRC" && patch --batch --forward --dry-run -p1 < "$unicode_patch" >/dev/null 2>&1); then
       (cd "$KERNEL_SRC" && patch --batch --forward --no-backup-if-mismatch -p1 < "$unicode_patch" >/dev/null)
@@ -444,7 +451,10 @@ apply_droidspaces() {
       return 0
       ;;
   esac
-  patch_file="$ASSETS_DIR/droidspaces/$patch_name"
+  patch_file="$FEATURES_DIR/sources/droidspaces/Documentation/resources/kernel-patches/GKI/below-kernel-6.12/$patch_name"
+  if [ "$KERNEL_VERSION" = "6.12" ]; then
+    patch_file="$FEATURES_DIR/sources/droidspaces/Documentation/resources/kernel-patches/GKI/kernel-6.12/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch"
+  fi
   if [ ! -f "$patch_file" ]; then
     skip_feature "Droidspaces" DROIDSPACES "patch Droidspaces mancante: $patch_name"
     return 0
@@ -486,10 +496,11 @@ apply_ntsync() {
   fi
 
   log "Applicazione NTSync"
-  local base_patch="$ASSETS_DIR/ntsync/ntsync_base.patch"
-  local compat_patch="$ASSETS_DIR/ntsync/ntsync_compat_android15-6.6.patch"
-  local lockdep_header="$ASSETS_DIR/ntsync/ntsync_lockdep_compat.h"
-  [ -f "$base_patch" ] && [ -f "$compat_patch" ] || { skip_feature "NTSync" NTSYNC "asset NTSync mancanti"; return 0; }
+  local ntsync_src="$FEATURES_DIR/sources/kernel_patches/common/ntsync"
+  local base_patch="$ntsync_src/ntsync_base.patch"
+  local compat_patch="$ntsync_src/ntsync_compat_${ANDROID_VERSION}-${KERNEL_VERSION}.patch"
+  local lockdep_header="$SCRIPT_DIR/ntsync_compat/ntsync_lockdep_compat.h"
+  [ -f "$base_patch" ] && [ -f "$compat_patch" ] || { skip_feature "NTSync" NTSYNC "sorgenti NTSync mancanti"; return 0; }
 
   local backup_dir
   backup_dir="$(mktemp -d)"
@@ -598,22 +609,30 @@ PY
 apply_zram() {
   [ "$USE_ZRAM" = "true" ] || { log "ZRAM disabilitato: salto"; return 0; }
   log "Applicazione ZRAM/LZ4KD"
-  local zram="$ASSETS_DIR/zram"
+  local anykernel_zram="$FEATURES_DIR/sources/anykernel/zram"
+  local sukisu_zram="$FEATURES_DIR/sources/sukisu_patch/other/zram"
+  local lz4k="$sukisu_zram/lz4k"
+  local lz4k_oplus="$sukisu_zram/lz4k_oplus"
+  local zram_config="$FEATURES_DIR/sources/anykernel/config/zram.config"
+  local zram_patch_dir="$sukisu_zram/zram_patch/$KERNEL_VERSION"
+  [ -d "$zram_patch_dir" ] || zram_patch_dir="$anykernel_zram/$KERNEL_VERSION"
+  local lz4kd_patch="$zram_patch_dir/lz4kd.patch"
+  local lz4k_oplus_patch="$zram_patch_dir/lz4k_oplus.patch"
   local missing=""
   local p
-  for p in "$zram/lz4" "$zram/include/linux/lz4.h" "$zram/apply_lz4_neon.sh" \
-           "$zram/lz4k/crypto/lz4k.c" "$zram/lz4k/crypto/lz4kd.c" \
-           "$zram/lz4k/include/linux/lz4k.h" "$zram/lz4k/include/linux/lz4kd.h" \
-           "$zram/lz4k/lib/lz4k" "$zram/lz4k/lib/lz4kd" \
-           "$zram/lz4k_oplus/lz4k.c" "$zram/patches/lz4kd.patch" "$zram/patches/lz4k_oplus.patch" \
-           "$zram/zram.config"; do
+  for p in "$anykernel_zram/lz4" "$anykernel_zram/include/linux/lz4.h" "$anykernel_zram/apply_lz4_neon.sh" \
+           "$lz4k/crypto/lz4k.c" "$lz4k/crypto/lz4kd.c" \
+           "$lz4k/include/linux/lz4k.h" "$lz4k/include/linux/lz4kd.h" \
+           "$lz4k/lib/lz4k" "$lz4k/lib/lz4kd" \
+           "$lz4k_oplus/lz4k.c" "$lz4kd_patch" "$lz4k_oplus_patch" \
+           "$zram_config"; do
     [ -e "$p" ] || missing="$missing $(basename "$p")"
   done
   if [ -n "$missing" ]; then
-    skip_feature "ZRAM" ZRAM "asset ZRAM mancanti:$missing"
+    skip_feature "ZRAM" ZRAM "sorgenti ZRAM mancanti:$missing"
     return 0
   fi
-  if ! (cd "$KERNEL_SRC" && patch --batch --forward --dry-run -p1 -F 3 < "$zram/patches/lz4kd.patch" >/dev/null 2>&1); then
+  if ! (cd "$KERNEL_SRC" && patch --batch --forward --dry-run -p1 -F 3 < "$lz4kd_patch" >/dev/null 2>&1); then
     skip_feature "ZRAM" ZRAM "patch lz4kd.patch incompatibile con questa sorgente"
     return 0
   fi
@@ -637,26 +656,26 @@ apply_zram() {
   mkdir -p "$KERNEL_SRC/lib/lz4" "$KERNEL_SRC/include/linux" \
            "$KERNEL_SRC/lib/lz4k" "$KERNEL_SRC/lib/lz4kd" \
            "$KERNEL_SRC/lib/lz4k_oplus" "$KERNEL_SRC/crypto"
-  cp -a "$zram/lz4/." "$KERNEL_SRC/lib/lz4/"
-  cp -a "$zram/include/linux/." "$KERNEL_SRC/include/linux/"
+  cp -a "$anykernel_zram/lz4/." "$KERNEL_SRC/lib/lz4/"
+  cp -a "$anykernel_zram/include/linux/." "$KERNEL_SRC/include/linux/"
   (
     cd "$KERNEL_SRC"
-    bash "$zram/apply_lz4_neon.sh"
+    bash "$anykernel_zram/apply_lz4_neon.sh"
   )
   ensure_line "$KERNEL_SRC/fs/f2fs/Makefile" 'f2fs-$(CONFIG_F2FS_IOSTAT) += iostat.o'
 
-  cp -a "$zram/lz4k/include/linux/." "$KERNEL_SRC/include/linux/"
-  cp -a "$zram/lz4k/lib/." "$KERNEL_SRC/lib/"
-  cp -a "$zram/lz4k/crypto/." "$KERNEL_SRC/crypto/"
-  cp -a "$zram/lz4k_oplus/." "$KERNEL_SRC/lib/lz4k_oplus/"
+  cp -a "$lz4k/include/linux/." "$KERNEL_SRC/include/linux/"
+  cp -a "$lz4k/lib/." "$KERNEL_SRC/lib/"
+  cp -a "$lz4k/crypto/." "$KERNEL_SRC/crypto/"
+  cp -a "$lz4k_oplus/." "$KERNEL_SRC/lib/lz4k_oplus/"
 
-  if ! (cd "$KERNEL_SRC" && patch --batch --forward --no-backup-if-mismatch -p1 -F 3 < "$zram/patches/lz4kd.patch" >/dev/null); then
+  if ! (cd "$KERNEL_SRC" && patch --batch --forward --no-backup-if-mismatch -p1 -F 3 < "$lz4kd_patch" >/dev/null); then
     zram_rollback
     skip_feature "ZRAM" ZRAM "applicazione lz4kd.patch fallita"
     return 0
   fi
-  if ! (cd "$KERNEL_SRC" && patch --batch --forward --dry-run -p1 -F 3 < "$zram/patches/lz4k_oplus.patch" >/dev/null 2>&1) || \
-     ! (cd "$KERNEL_SRC" && patch --batch --forward --no-backup-if-mismatch -p1 -F 3 < "$zram/patches/lz4k_oplus.patch" >/dev/null); then
+  if ! (cd "$KERNEL_SRC" && patch --batch --forward --dry-run -p1 -F 3 < "$lz4k_oplus_patch" >/dev/null 2>&1) || \
+     ! (cd "$KERNEL_SRC" && patch --batch --forward --no-backup-if-mismatch -p1 -F 3 < "$lz4k_oplus_patch" >/dev/null); then
     zram_rollback
     skip_feature "ZRAM" ZRAM "applicazione lz4k_oplus.patch fallita"
     return 0
@@ -674,7 +693,7 @@ apply_zram() {
         set_config "${line%%=*}" "${line#*=}"
         ;;
     esac
-  done < "$zram/zram.config"
+  done < "$zram_config"
   if config_defined CONFIG_ZRAM_DEF_COMP_LZ4KD; then
     set_config CONFIG_ZRAM_DEF_COMP_LZ4KD y
   fi
@@ -704,15 +723,16 @@ apply_zram() {
 apply_bbg() {
   [ "$USE_BBG" = "true" ] || { log "BBG disabilitato: salto"; return 0; }
   log "Applicazione Baseband Guard"
-  local src="$ASSETS_DIR/bbg"
+  local src="$FEATURES_DIR/sources/bbg"
   local dst="$KERNEL_SRC/security/baseband-guard"
-  [ -f "$src/Kconfig" ] && [ -f "$src/Makefile" ] || { skip_feature "BBG" BBG "asset BBG mancanti"; return 0; }
+  [ -f "$src/Kconfig" ] && [ -f "$src/Makefile" ] || { skip_feature "BBG" BBG "sorgenti BBG mancanti"; return 0; }
   [ -f "$KERNEL_SRC/security/Makefile" ] && [ -f "$KERNEL_SRC/security/Kconfig" ] \
     || { skip_feature "BBG" BBG "security/Kconfig o Makefile mancanti"; return 0; }
 
   rm -rf "$dst"
   mkdir -p "$dst"
   cp -a "$src/." "$dst/"
+  rm -rf "$dst/.github"
   ensure_line "$KERNEL_SRC/security/Makefile" 'obj-$(CONFIG_BBG) += baseband-guard/'
   ensure_source "$KERNEL_SRC/security/Kconfig" 'security/baseband-guard/Kconfig'
 
@@ -723,11 +743,55 @@ apply_bbg() {
   applied BBG "Baseband Guard"
 }
 
+apply_bbrv3_if_needed() {
+  if [ -f "$KERNEL_SRC/net/ipv4/tcp_bbr3.c" ] && grep -q '^config TCP_CONG_BBR3' "$KERNEL_SRC/net/ipv4/Kconfig"; then
+    return 0
+  fi
+  local bbr_dir="$FEATURES_DIR/sources/kernel_patches/common/bbrv3"
+  local patch_name="0001-net-tcp-backport-BBRv3-to-${ANDROID_VERSION}-${KERNEL_VERSION}.patch"
+  case "$ANDROID_VERSION-$KERNEL_VERSION" in
+    android12-5.10|android13-5.15)
+      if [ -f "$bbr_dir/0001-net-tcp-backport-BBRv3-to-${ANDROID_VERSION}-${KERNEL_VERSION}-lts.patch" ]; then
+        patch_name="0001-net-tcp-backport-BBRv3-to-${ANDROID_VERSION}-${KERNEL_VERSION}-lts.patch"
+      fi
+      ;;
+  esac
+  local patch_file="$bbr_dir/$patch_name"
+  if [ ! -f "$patch_file" ]; then
+    skip_feature "Network Enhance" NET_ENHANCE "patch BBRv3 mancante: $patch_name"
+    return 1
+  fi
+  if ! (cd "$KERNEL_SRC" && patch --batch --forward --dry-run -p1 < "$patch_file" >/dev/null 2>&1); then
+    skip_feature "Network Enhance" NET_ENHANCE "patch BBRv3 incompatibile con questa sorgente"
+    return 1
+  fi
+  (cd "$KERNEL_SRC" && patch --batch --forward --no-backup-if-mismatch -p1 < "$patch_file" >/dev/null)
+  [ -f "$KERNEL_SRC/net/ipv4/tcp_bbr3.c" ] && grep -q '^config TCP_CONG_BBR3' "$KERNEL_SRC/net/ipv4/Kconfig" \
+    || { skip_feature "Network Enhance" NET_ENHANCE "BBRv3 non presenti dopo il patch"; return 1; }
+  local sysctl_patch
+  for sysctl_patch in "$bbr_dir/sysctl_add_proc_dou8vec_minmax.patch" "$bbr_dir/sysctl_fix_data-races_in_proc_dou8vec_minmax.patch"; do
+    [ -f "$sysctl_patch" ] || continue
+    if (cd "$KERNEL_SRC" && patch --batch --forward --dry-run -p1 < "$sysctl_patch" >/dev/null 2>&1); then
+      (cd "$KERNEL_SRC" && patch --batch --forward --no-backup-if-mismatch -p1 < "$sysctl_patch" >/dev/null)
+    fi
+  done
+  ok "BBRv3 patch applicato"
+}
+
 apply_net_enhance() {
   [ "$USE_NET_ENHANCE" = "true" ] || { log "Network enhance disabilitato: salto"; return 0; }
   log "Applicazione network enhance"
-  [ -f "$KERNEL_SRC/net/ipv4/tcp_bbr3.c" ] && grep -q '^config TCP_CONG_BBR3' "$KERNEL_SRC/net/ipv4/Kconfig" \
-    || { skip_feature "Network Enhance" NET_ENHANCE "BBRv3 non presente nella sorgente"; return 0; }
+  apply_bbrv3_if_needed || return 0
+  if ! grep -Eq '^[[:space:]]*((static|extern)[[:space:]]+)*(inline[[:space:]]+)?u32[[:space:]]+tcp_snd_cwnd[[:space:]]*\(' "$KERNEL_SRC/include/net/tcp.h" || \
+     ! grep -Eq '^[[:space:]]*((static|extern)[[:space:]]+)*(inline[[:space:]]+)?void[[:space:]]+tcp_snd_cwnd_set[[:space:]]*\(' "$KERNEL_SRC/include/net/tcp.h"; then
+    local helper="$FEATURES_DIR/sources/anykernel/scripts/net_compat/add_tcp_snd_cwnd.sh"
+    if [ -f "$helper" ] && (cd "$KERNEL_SRC" && bash "$helper" >/dev/null 2>&1); then
+      ok "Helper tcp_snd_cwnd aggiunti"
+    else
+      skip_feature "Network Enhance" NET_ENHANCE "helper tcp_snd_cwnd mancanti"
+      return 0
+    fi
+  fi
 
   local cfg
   for cfg in CONFIG_IP_SET CONFIG_IP_SET_BITMAP_IP CONFIG_IP_SET_BITMAP_IPMAC \
@@ -781,10 +845,10 @@ apply_net_enhance() {
 apply_rekernel() {
   [ "$USE_REKERNEL" = "true" ] || { log "Re-Kernel disabilitato: salto"; return 0; }
   log "Applicazione Re-Kernel"
-  local src="$ASSETS_DIR/rekernel"
+  local src="$FEATURES_DIR/sources/rekernel/LKM-Source"
   local dst="$KERNEL_SRC/drivers/rekernel"
   if [ ! -f "$src/Makefile" ] || [ ! -f "$src/Kconfig" ]; then
-    skip_feature "Re-Kernel" REKERNEL "asset Re-Kernel mancanti"
+    skip_feature "Re-Kernel" REKERNEL "sorgenti Re-Kernel mancanti"
     return 0
   fi
   mkdir -p "$KERNEL_SRC/drivers"
@@ -807,10 +871,10 @@ apply_rekernel() {
 apply_nomount() {
   [ "$USE_NOMOUNT" = "true" ] || { log "NoMount disabilitato: salto"; return 0; }
   log "Applicazione NoMount"
-  local src="$ASSETS_DIR/nomount"
+  local src="$FEATURES_DIR/sources/nomount/kernel/src"
   local dst="$KERNEL_SRC/fs/nomount"
   if [ ! -f "$src/Makefile" ] || [ ! -f "$src/Kconfig" ] || [ ! -f "$src/nomount.c" ]; then
-    skip_feature "NoMount" NOMOUNT "asset NoMount mancanti"
+    skip_feature "NoMount" NOMOUNT "sorgenti NoMount mancanti"
     return 0
   fi
   rm -rf "$dst"
@@ -825,13 +889,14 @@ apply_nomount() {
 apply_cve() {
   [ "$CVE_PATCH" = "true" ] || { log "Patch CVE disabilitato: salto"; return 0; }
   log "Applicazione CVE-2026-43499"
-  local script="$SCRIPT_DIR/security_patch/apply_cve_2026_43499.sh"
+  local cve_dir="$FEATURES_DIR/sources/anykernel/security_patch"
+  local script="$cve_dir/apply_cve_2026_43499.sh"
   [ -f "$script" ] || { skip_feature "CVE-2026-43499" CVE_PATCH "script CVE mancante"; return 0; }
   local sub="$SUB_LEVEL"
   [[ "$sub" =~ ^[0-9]+$ ]] || sub=99999
   local rc
   set +e
-  (cd "$KERNEL_SRC" && bash "$script" "$KERNEL_VERSION" "$sub" "$SCRIPT_DIR/security_patch")
+  (cd "$KERNEL_SRC" && bash "$script" "$KERNEL_VERSION" "$sub" "$cve_dir")
   rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then
@@ -844,18 +909,38 @@ apply_cve() {
 apply_supp_op() {
   [ "$SUPP_OP" = "true" ] || { log "supp_op disabilitato: salto"; return 0; }
   log "Applicazione hmbird_patch (supp_op)"
-  [ -f "$ASSETS_DIR/hmbird_patch.c" ] || { skip_feature "supp_op" SUPP_OP "hmbird_patch.c mancante"; return 0; }
-  cp "$ASSETS_DIR/hmbird_patch.c" "$KERNEL_SRC/hmbird_patch.c"
+  local hmbird="$FEATURES_DIR/sources/anykernel/hmbird_patch.c"
+  [ -f "$hmbird" ] || { skip_feature "supp_op" SUPP_OP "hmbird_patch.c mancante"; return 0; }
+  cp "$hmbird" "$KERNEL_SRC/hmbird_patch.c"
   ensure_line "$KERNEL_SRC/Makefile" 'obj-y += hmbird_patch.o'
   applied SUPP_OP "OnePlus HMBird patch"
 }
 
+apply_kpm() {
+  [ "$USE_KPM" = "true" ] || { log "KPM disabilitato: salto"; return 0; }
+  log "Applicazione KPM"
+  if [ "$ENABLE_KSU" != "true" ]; then
+    warn "KPM: KSU disabilitato, opzione ignorata"
+    record_summary "> ⏭️ **KPM** ignorato: KSU disabilitato"
+    return 0
+  fi
+  if ! config_defined CONFIG_KPM; then
+    warn "KPM: CONFIG_KPM non definito per ${ROOT_VARIANT}, opzione ignorata"
+    record_summary "> ⏭️ **KPM** ignorato: CONFIG_KPM non supportato da ${ROOT_VARIANT}"
+    return 0
+  fi
+  set_config CONFIG_KPM y
+  applied KPM "KPM"
+}
+
 apply_min_kdp() {
+  [ "$USE_MIN_KDP" = "true" ] || { log "min_kdp disabilitato: salto"; return 0; }
   log "Applicazione compatibilità 6.6 WiFi/Bluetooth (min_kdp)"
-  local src_c="$ASSETS_DIR/min_kdp/min_kdp.c"
-  local src_patch="$ASSETS_DIR/min_kdp/add-min_kdp-symbols.patch"
+  local min_kdp_src="$FEATURES_DIR/sources/kernel_patches/samsung/min_kdp"
+  local src_c="$min_kdp_src/min_kdp.c"
+  local src_patch="$min_kdp_src/add-min_kdp-symbols.patch"
   if [ ! -f "$src_c" ] || [ ! -f "$src_patch" ]; then
-    warn "min_kdp: asset mancanti, salto"
+    skip_feature "min_kdp" MIN_KDP "sorgenti min_kdp mancanti"
     return 0
   fi
   if [ -f "$KERNEL_SRC/android/abi_gki_aarch64_galaxy" ]; then
@@ -879,9 +964,14 @@ apply_min_kdp() {
 
 log "Avvio integrazione feature in $KERNEL_SRC"
 ensure_config_file
+if [ "${FEATURES_DIR_WAS_SET:-false}" != "true" ] || [ ! -f "$FEATURES_DIR/metadata.json" ]; then
+  log "Recupero sorgenti feature upstream"
+  python3 "$SCRIPT_DIR/fetch_features.py" --output "$FEATURES_DIR"
+fi
 prepare_root
 apply_susfs
 integrate_root
+apply_kpm
 apply_common_config
 apply_droidspaces
 apply_ntsync
@@ -893,11 +983,6 @@ apply_nomount
 apply_cve
 apply_supp_op
 apply_min_kdp
-
-if [ "$USE_KPM" = "true" ]; then
-  printf '::warning title=KPM 不适用::FinaSU non supporta KPM, opzione ignorata\n'
-  record_summary "> ⏭️ **KPM** ignorato: FinaSU non supporta KPM"
-fi
 
 if [ "$ENABLE_KSU" = "true" ]; then
   grep -qx 'CONFIG_KSU=y' "$DEFCONFIG" || { printf '::error::Verifica finale fallita: CONFIG_KSU=y assente\n'; exit 1; }
