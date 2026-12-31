@@ -1,3 +1,4 @@
 changelog:
   - "fix NFC"
   - "fix ak3.zip recovery flash error"
+  - "fix UDFPS on LineageOS"
