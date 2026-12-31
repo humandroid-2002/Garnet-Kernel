@@ -111,6 +111,7 @@ ensure_config_file() {
 apply_ksu_susfs_driver_patch() {
   local patch_dir="$FEATURES_DIR/sources/susfs/kernel_patches/KernelSU"
   local patch_file=""
+  local adapted_patch=""
   local candidate
   local candidates=(
     "$patch_dir/10_enable_susfs_for_ksu.patch"
@@ -124,11 +125,97 @@ apply_ksu_susfs_driver_patch() {
     fi
   done
   if [ -z "$patch_file" ]; then
+    for candidate in "${candidates[@]}"; do
+      [ -f "$candidate" ] || continue
+      adapted_patch="$(mktemp)"
+      if python3 - "$candidate" "$adapted_patch" <<'PYEOF'
+import sys
+from pathlib import Path
+
+src, dst = map(Path, sys.argv[1:3])
+sections = []
+current = []
+for line in src.read_text(encoding="utf-8").splitlines(keepends=True):
+    if line.startswith("diff --git ") and current:
+        sections.append(current)
+        current = []
+    current.append(line)
+if current:
+    sections.append(current)
+
+out = []
+removed = 0
+for section in sections:
+    if section[0].startswith("diff --git a/kernel/selinux/rules.c "):
+        first_hunk = next(i for i, line in enumerate(section) if line.startswith("@@"))
+        prefix = section[:first_hunk]
+        hunks = []
+        hunk = []
+        for line in section[first_hunk:]:
+            if line.startswith("@@"):
+                if hunk:
+                    hunks.append(hunk)
+                hunk = [line]
+            else:
+                hunk.append(line)
+        if hunk:
+            hunks.append(hunk)
+        kept = []
+        for hunk in hunks:
+            if any(line.startswith("-") and "ksu_set_original_types" in line for line in hunk):
+                removed += 1
+            else:
+                kept.append(hunk)
+        section = prefix + [line for hunk in kept for line in hunk]
+    out.extend(section)
+if removed != 1:
+    raise SystemExit(f"hunk ksu_set_original_types: attesi 1, trovati {removed}")
+dst.write_text("".join(out), encoding="utf-8")
+PYEOF
+      then
+        if (cd "$ROOT_DIR" && patch --batch --forward --dry-run -p1 < "$adapted_patch" >/dev/null 2>&1); then
+          patch_file="$adapted_patch"
+          break
+        fi
+      fi
+      rm -f "$adapted_patch"
+      adapted_patch=""
+    done
+  fi
+  if [ -z "$patch_file" ]; then
     printf '::error::Nessuna patch driver SUSFS applicabile a %s\n' "$ROOT_DIR"
     exit 1
   fi
-  log "Applicazione patch driver SUSFS per KernelSU: $(basename "$patch_file")"
+  if [ -n "$adapted_patch" ] && [ "$patch_file" = "$adapted_patch" ]; then
+    log "Applicazione patch driver SUSFS per KernelSU: $(basename "$candidate") (adattata)"
+  else
+    log "Applicazione patch driver SUSFS per KernelSU: $(basename "$patch_file")"
+  fi
   (cd "$ROOT_DIR" && patch --batch --forward --no-backup-if-mismatch -p1 < "$patch_file" >/dev/null)
+  if [ -n "$adapted_patch" ] && [ "$patch_file" = "$adapted_patch" ]; then
+    python3 - "$ROOT_DIR/kernel/selinux/rules.c" <<'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+pattern = re.compile(
+    r"^[ \t]*pol->latest_granting = old_pol->latest_granting \+ 1;\n"
+    r"[ \t]*if \(!ksu_set_original_types\([^\n]*\)\n"
+    r"[ \t]*pr_warn\([^\n]*\);\n\n",
+    re.M,
+)
+matches = pattern.findall(text)
+if len(matches) != 1:
+    raise SystemExit(f"blocco ksu_set_original_types: attesi 1, trovati {len(matches)}")
+text = pattern.sub("", text, count=1)
+if "susfs_set_batch_sid();" not in text or "ksu_set_original_types(" in text:
+    raise SystemExit("verifica patch driver SUSFS fallita in rules.c")
+path.write_text(text, encoding="utf-8")
+PYEOF
+  fi
+  [ -z "$adapted_patch" ] || rm -f "$adapted_patch"
   if find "$ROOT_DIR" -name '*.rej' -print -quit | grep -q .; then
     printf '::error::Patch driver SUSFS applicata con file .rej in %s\n' "$ROOT_DIR"
     exit 1
