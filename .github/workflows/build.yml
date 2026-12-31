@@ -723,7 +723,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download AnyKernel3 artifact
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: garnet-${{ matrix.variant }}-AnyKernel3
           path: artifact
@@ -758,7 +758,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download AnyKernel3 artifact
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: garnet-${{ matrix.variant }}-AnyKernel3
           path: artifact
@@ -793,7 +793,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download AnyKernel3 artifact
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: garnet-${{ matrix.variant }}-AnyKernel3
           path: artifact
@@ -828,7 +828,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download manager artifact
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: garnet-${{ matrix.variant }}-manager
           path: artifact
@@ -863,7 +863,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download metadata artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           pattern: garnet-*-metadata
           path: metadata
@@ -905,26 +905,26 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download AnyKernel3 artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           pattern: garnet-*-AnyKernel3
           path: collected/ak3
 
       - name: Download metadata artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           pattern: garnet-*-metadata
           path: collected/metadata
 
       - name: Download manager artifacts
         if: needs.prepare-gate.outputs.manager_count != '0'
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           pattern: garnet-*-manager
           path: collected/managers
 
       - name: Download validation reports
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           pattern: validation-*
           path: collected/validation
@@ -956,7 +956,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download release collection
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: release-collection
           path: release
@@ -986,7 +986,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download release collection
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: release-collection
           path: release
@@ -1012,7 +1012,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Download build summary
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: build-summary
           path: summary
@@ -1045,19 +1045,19 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download release collection
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: release-collection
           path: collection
 
       - name: Download checksums
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: release-checksums
           path: checksums
 
       - name: Download build summary
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: build-summary
           path: summary
@@ -1096,7 +1096,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download release-ready bundle
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: release-ready
           path: release-ready
@@ -1138,13 +1138,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Download release-ready bundle
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: release-ready
           path: release-ready
 
       - name: Download release gate
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: final-release
           path: final

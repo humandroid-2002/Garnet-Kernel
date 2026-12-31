@@ -279,8 +279,13 @@ def cmd_validate_kernel(args):
             header = handle.read(0x100)
     add_check(checks, "Image:exists", image_size > 0, human_bytes(image_size))
     add_check(checks, "Image:arm64-magic", len(header) >= 60 and header[0x38:0x3C] == b"ARMd")
-    header_size = struct.unpack_from("<Q", header, 16)[0] if len(header) >= 24 else 0
-    add_check(checks, "Image:header-size", header_size == 0 or header_size <= image_size, str(header_size))
+    header_image_size = struct.unpack_from("<Q", header, 16)[0] if len(header) >= 24 else 0
+    add_check(
+        checks,
+        "Image:image-size",
+        header_image_size == 0 or 64 <= header_image_size <= 1024 * 1024 * 1024,
+        f"{header_image_size} (file {image_size})",
+    )
     dtb = artifact / "dtb"
     dtb_size = dtb.stat().st_size if dtb.is_file() else 0
     dtb_head = dtb.read_bytes()[:8] if dtb.is_file() else b""
