@@ -179,6 +179,51 @@ PYEOF
   ok "Manager/driver version: ${MANAGER_VERSION}"
 }
 
+disable_root_preinit() {
+  local preinit_c="$ROOT_DIR/kernel/preinit/preinit.c"
+  if [ ! -f "$preinit_c" ]; then
+    if grep -RqsE --include='Kbuild' --include='*.mk' --include='*.h' --include='*.c' \
+        'preinit/preinit\.o|ksu_preinit_enabled|module_param_named\(preinit' "$ROOT_DIR/kernel"; then
+      printf '::error::preinit presente in %s ma %s mancante\n' "$ROOT_VARIANT" "$preinit_c"
+      exit 1
+    fi
+    log "preinit assente in ${ROOT_VARIANT}: nulla da disabilitare"
+    return 0
+  fi
+  log "Disabilitazione preinit in ${ROOT_VARIANT}"
+  python3 - "$preinit_c" "$ROOT_VARIANT" <<'PYEOF'
+import re
+import sys
+
+path, variant = sys.argv[1:3]
+with open(path, encoding="utf-8") as fh:
+    text = fh.read()
+
+decl = re.compile(r"^static bool ksu_preinit_enabled(?:\s*=\s*(?:true|false))?;\n", re.M)
+param = re.compile(r"^module_param_named\(preinit, ksu_preinit_enabled, bool, 0\);\n", re.M)
+if not decl.search(text):
+    raise SystemExit(f"preinit non riconosciuto in {variant}: dichiarazione ksu_preinit_enabled mancante in {path}")
+
+new_text = decl.sub("static bool ksu_preinit_enabled;\n", text, count=1)
+new_text = param.sub("", new_text, count=1)
+if new_text == text:
+    print(f"preinit {variant} già disabilitato")
+    raise SystemExit(0)
+if not decl.search(new_text) or param.search(new_text):
+    raise SystemExit(f"verifica disabilitazione preinit {variant} fallita")
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(new_text)
+print(f"preinit {variant} disabilitato (default off, parametro rimosso)")
+PYEOF
+  grep -qxF 'static bool ksu_preinit_enabled;' "$preinit_c" \
+    || { printf '::error::Disabilitazione preinit %s fallita\n' "$ROOT_VARIANT"; exit 1; }
+  if grep -q 'module_param_named(preinit' "$preinit_c"; then
+    printf '::error::Parametro preinit ancora presente in %s\n' "$preinit_c"
+    exit 1
+  fi
+  ok "preinit ${ROOT_VARIANT} disabilitato"
+}
+
 prepare_root() {
   [ "$ENABLE_KSU" = "true" ] || { log "KernelSU disabilitato: salto preparazione root"; return 0; }
   [ "$ROOT_VARIANT" != "none" ] || { printf '::error::ROOT_VARIANT non specificato\n'; exit 1; }
@@ -191,6 +236,8 @@ prepare_root() {
   if [ "$ROOT_VARIANT" = "KernelSU" ] && [ "$ENABLE_SUSFS" = "true" ]; then
     apply_ksu_susfs_driver_patch
   fi
+
+  disable_root_preinit
 
   if [ "$ROOT_VARIANT" = "FinaSU" ]; then
     local kbuild="$ROOT_DIR/kernel/Kbuild"
