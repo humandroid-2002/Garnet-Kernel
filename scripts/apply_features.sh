@@ -1042,13 +1042,13 @@ apply_kpm() {
   [ "$USE_KPM" = "true" ] || { log "KPM disabilitato: salto"; return 0; }
   log "Applicazione KPM"
   if [ "$ENABLE_KSU" != "true" ]; then
-    warn "KPM: KSU disabilitato, opzione ignorata"
-    record_summary "> ⏭️ **KPM** ignorato: KSU disabilitato"
+    log "KPM: KSU disabilitato, salto"
+    record_summary "> ⏭️ **KPM** non applicato: KSU disabilitato"
     return 0
   fi
   if ! config_defined CONFIG_KPM; then
-    warn "KPM: CONFIG_KPM non definito per ${ROOT_VARIANT}, opzione ignorata"
-    record_summary "> ⏭️ **KPM** ignorato: CONFIG_KPM non supportato da ${ROOT_VARIANT}"
+    log "KPM: CONFIG_KPM non definito per ${ROOT_VARIANT}, salto"
+    record_summary "> ⏭️ **KPM** non applicato: non supportato da ${ROOT_VARIANT}"
     return 0
   fi
   set_config CONFIG_KPM y
