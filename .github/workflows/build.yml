@@ -135,6 +135,16 @@ on:
         required: false
         default: false
         type: boolean
+      publish_release:
+        description: "Pubblica una GitHub Release con gli artifact finali"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Tag della release (vuoto = garnet-<run_number>)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -154,13 +164,12 @@ env:
   ANYKERNEL3_REF: 442c8dde8c1ed251dacebdc084ab5ea7cb7c3f26
 
 jobs:
-  prepare:
-    name: Resolve variants and toolchains
+  validate-inputs:
+    name: Validate inputs & token
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 10
     outputs:
-      matrix: ${{ steps.resolve.outputs.matrix }}
-      count: ${{ steps.resolve.outputs.count }}
+      variants: ${{ steps.selection.outputs.variants }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -222,19 +231,35 @@ jobs:
           echo "variants=$selected" >> "$GITHUB_OUTPUT"
           echo "Varianti scelte: $selected"
 
-      - name: Resolve variants and managers
-        id: resolve
+  static-checks:
+    name: Patch & feature guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Validate shell and Python scripts
         shell: bash
-        env:
-          GITHUB_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
-          GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
-          SELECTED_VARIANTS: ${{ steps.selection.outputs.variants }}
         run: |
           set -euo pipefail
-          python3 scripts/resolve_variants.py \
-            --variants "$SELECTED_VARIANTS" \
-            --output "$GITHUB_OUTPUT"
+          bash -n scripts/apply_features.sh
+          bash -n scripts/susfs_fixes/apply.sh
+          python3 -m py_compile scripts/*.py scripts/finasu_compat/*.py
+          python3 - <<'PY'
+          import ast
+          import pathlib
+          for path in sorted(pathlib.Path("scripts").rglob("*.py")):
+              ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+          print("Static checks OK")
+          PY
 
+  toolchains:
+    name: Resolve toolchains
+    needs: validate-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
       - name: Restore toolchains cache
         id: cache-toolchains
         uses: actions/cache/restore@v6
@@ -296,15 +321,88 @@ jobs:
           path: ~/.cache/garnet-toolchains
           key: garnet-toolchains-android17-r563880c-v1
 
+  resolve:
+    name: Resolve sources & managers
+    needs: validate-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      manager_matrix: ${{ steps.resolve.outputs.manager_matrix }}
+      count: ${{ steps.resolve.outputs.count }}
+      manager_count: ${{ steps.resolve.outputs.manager_count }}
+      variants: ${{ steps.resolve.outputs.variants }}
+      manager_variants: ${{ steps.resolve.outputs.manager_variants }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Resolve variants and managers
+        id: resolve
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
+          GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
+          SELECTED_VARIANTS: ${{ needs.validate-inputs.outputs.variants }}
+        run: |
+          set -euo pipefail
+          python3 scripts/resolve_variants.py \
+            --variants "$SELECTED_VARIANTS" \
+            --output "$GITHUB_OUTPUT"
+
+  prepare-gate:
+    name: Preparation gate
+    needs: [validate-inputs, resolve, toolchains, static-checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ needs.resolve.outputs.matrix }}
+      manager_matrix: ${{ needs.resolve.outputs.manager_matrix }}
+      count: ${{ needs.resolve.outputs.count }}
+      manager_count: ${{ needs.resolve.outputs.manager_count }}
+      variants: ${{ needs.resolve.outputs.variants }}
+      manager_variants: ${{ needs.resolve.outputs.manager_variants }}
+    steps:
+      - name: Verify preparation outputs
+        shell: bash
+        env:
+          MATRIX_JSON: ${{ needs.resolve.outputs.matrix }}
+          MANAGER_MATRIX_JSON: ${{ needs.resolve.outputs.manager_matrix }}
+          COUNT: ${{ needs.resolve.outputs.count }}
+          MANAGER_COUNT: ${{ needs.resolve.outputs.manager_count }}
+          VARIANTS: ${{ needs.resolve.outputs.variants }}
+          MANAGER_VARIANTS: ${{ needs.resolve.outputs.manager_variants }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          matrix = json.loads(os.environ["MATRIX_JSON"])
+          managers = json.loads(os.environ["MANAGER_MATRIX_JSON"])
+          count = int(os.environ["COUNT"])
+          manager_count = int(os.environ["MANAGER_COUNT"])
+          assert len(matrix.get("include", [])) == count
+          assert len(managers.get("include", [])) == manager_count
+          assert manager_count <= count
+          print(f"Preparation OK: {count} varianti, {manager_count} manager")
+          PY
+          {
+            echo "### Preparation Gate"
+            echo ""
+            echo "- Varianti: \`$VARIANTS\`"
+            echo "- Manager: \`${MANAGER_VARIANTS:-nessuno}\`"
+            echo "- Toolchains: cache pronta"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: ${{ matrix.variant }} (AnyKernel3)
-    needs: prepare
-    if: needs.prepare.outputs.count != '0'
+    needs: prepare-gate
+    if: needs.prepare-gate.outputs.count != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.prepare-gate.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -498,8 +596,69 @@ jobs:
           unzip -q "$OUT_ZIP" -d "$AK3_DIR"
           test -f "$AK3_DIR/anykernel.sh"
 
+      - name: Generate build metadata
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+          ROOT_VARIANT: ${{ matrix.root_variant }}
+          ENABLE_KSU: ${{ matrix.enable_ksu }}
+          SUSFS: ${{ matrix.susfs }}
+          HAS_MANAGER: ${{ matrix.has_manager }}
+          MANAGER_VERSION: ${{ matrix.manager_version }}
+          MANAGER_APK: ${{ matrix.manager_apk }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist/metadata"
+          python3 scripts/pipeline_tools.py build-metadata \
+            --variant "$VARIANT" \
+            --root-variant "$ROOT_VARIANT" \
+            --enable-ksu "$ENABLE_KSU" \
+            --susfs "$SUSFS" \
+            --has-manager "$HAS_MANAGER" \
+            --manager-version "$MANAGER_VERSION" \
+            --manager-apk "$MANAGER_APK" \
+            --ak3-dir "$GITHUB_WORKSPACE/dist/ak3-${VARIANT}" \
+            --zip "$GITHUB_WORKSPACE/dist/garnet-${VARIANT}-AnyKernel3.zip" \
+            --status-env "$GITHUB_WORKSPACE/status.env" \
+            --features-metadata "$GITHUB_WORKSPACE/features/metadata.json" \
+            --build-root "$RUNNER_TEMP/garnet-build" \
+            --output "$GITHUB_WORKSPACE/dist/metadata/${VARIANT}.json"
+
+      - name: Show ccache statistics
+        if: always()
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ccache -s || true
+
+      - name: Upload AnyKernel3 zip
+        uses: actions/upload-artifact@v6
+        with:
+          name: garnet-${{ matrix.variant }}-AnyKernel3
+          path: dist/ak3-${{ matrix.variant }}/*
+          if-no-files-found: error
+          compression-level: 9
+
+      - name: Upload build metadata
+        uses: actions/upload-artifact@v6
+        with:
+          name: garnet-${{ matrix.variant }}-metadata
+          path: dist/metadata/${{ matrix.variant }}.json
+          if-no-files-found: error
+
+  fetch-managers:
+    name: Manager APK · ${{ matrix.variant }}
+    needs: prepare-gate
+    if: needs.prepare-gate.outputs.manager_count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-gate.outputs.manager_matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
       - name: Fetch matching manager APK
-        if: matrix.has_manager == 'true'
         shell: bash
         env:
           GITHUB_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
@@ -526,24 +685,497 @@ jobs:
             --expected-version "$MANAGER_VERSION" \
             --output-dir "$GITHUB_WORKSPACE/dist/managers"
 
-      - name: Show ccache statistics
-        if: always()
-        env:
-          CCACHE_DIR: ${{ github.workspace }}/.ccache
-        run: ccache -s || true
-
-      - name: Upload AnyKernel3 zip
-        uses: actions/upload-artifact@v6
-        with:
-          name: garnet-${{ matrix.variant }}-AnyKernel3
-          path: dist/ak3-${{ matrix.variant }}/*
-          if-no-files-found: error
-          compression-level: 9
-
       - name: Upload manager APK
-        if: matrix.has_manager == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: garnet-${{ matrix.variant }}-manager
           path: dist/managers/*.apk
+          if-no-files-found: error
+
+  validate-ak3:
+    name: AK3 validation · ${{ matrix.variant }}
+    needs: [prepare-gate, build]
+    if: needs.prepare-gate.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-gate.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download AnyKernel3 artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: garnet-${{ matrix.variant }}-AnyKernel3
+          path: artifact
+
+      - name: Validate AnyKernel3 layout
+        shell: bash
+        run: |
+          python3 scripts/pipeline_tools.py validate-ak3 \
+            --variant "${{ matrix.variant }}" \
+            --artifact-dir artifact \
+            --output "validation/${{ matrix.variant }}-ak3.json"
+
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: validation-${{ matrix.variant }}-ak3
+          path: validation/${{ matrix.variant }}-ak3.json
+          if-no-files-found: ignore
+
+  validate-kernel:
+    name: Kernel validation · ${{ matrix.variant }}
+    needs: [prepare-gate, build]
+    if: needs.prepare-gate.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-gate.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download AnyKernel3 artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: garnet-${{ matrix.variant }}-AnyKernel3
+          path: artifact
+
+      - name: Validate kernel image and device trees
+        shell: bash
+        run: |
+          python3 scripts/pipeline_tools.py validate-kernel \
+            --variant "${{ matrix.variant }}" \
+            --artifact-dir artifact \
+            --output "validation/${{ matrix.variant }}-kernel.json"
+
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: validation-${{ matrix.variant }}-kernel
+          path: validation/${{ matrix.variant }}-kernel.json
+          if-no-files-found: ignore
+
+  validate-modules:
+    name: Module validation · ${{ matrix.variant }}
+    needs: [prepare-gate, build]
+    if: needs.prepare-gate.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-gate.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download AnyKernel3 artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: garnet-${{ matrix.variant }}-AnyKernel3
+          path: artifact
+
+      - name: Validate kernel modules
+        shell: bash
+        run: |
+          python3 scripts/pipeline_tools.py validate-modules \
+            --variant "${{ matrix.variant }}" \
+            --artifact-dir artifact \
+            --output "validation/${{ matrix.variant }}-modules.json"
+
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: validation-${{ matrix.variant }}-modules
+          path: validation/${{ matrix.variant }}-modules.json
+          if-no-files-found: ignore
+
+  validate-managers:
+    name: Manager validation · ${{ matrix.variant }}
+    needs: [prepare-gate, fetch-managers]
+    if: needs.prepare-gate.outputs.manager_count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-gate.outputs.manager_matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download manager artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: garnet-${{ matrix.variant }}-manager
+          path: artifact
+
+      - name: Validate manager APK
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ matrix.manager_version }}
+        run: |
+          python3 scripts/pipeline_tools.py validate-manager \
+            --variant "${{ matrix.variant }}" \
+            --artifact-dir artifact \
+            --expected-version "$EXPECTED_VERSION" \
+            --output "validation/${{ matrix.variant }}-manager.json"
+
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: validation-${{ matrix.variant }}-manager
+          path: validation/${{ matrix.variant }}-manager.json
+          if-no-files-found: ignore
+
+  validate-metadata:
+    name: Metadata validation
+    needs: [prepare-gate, build]
+    if: needs.prepare-gate.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download metadata artifacts
+        uses: actions/download-artifact@v6
+        with:
+          pattern: garnet-*-metadata
+          path: metadata
+
+      - name: Validate build metadata
+        shell: bash
+        env:
+          VARIANTS: ${{ needs.prepare-gate.outputs.variants }}
+        run: |
+          python3 scripts/pipeline_tools.py validate-metadata \
+            --artifacts-dir metadata \
+            --variants "$VARIANTS" \
+            --output validation/metadata-validation.json
+
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: validation-metadata
+          path: validation/metadata-validation.json
+          if-no-files-found: ignore
+
+  collect-artifacts:
+    name: Artifact collection
+    needs:
+      - prepare-gate
+      - build
+      - fetch-managers
+      - validate-ak3
+      - validate-kernel
+      - validate-modules
+      - validate-managers
+      - validate-metadata
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.validate-ak3.result == 'success' && needs.validate-kernel.result == 'success' && needs.validate-modules.result == 'success' && needs.validate-metadata.result == 'success' && (needs.fetch-managers.result == 'success' || needs.fetch-managers.result == 'skipped') && (needs.validate-managers.result == 'success' || needs.validate-managers.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download AnyKernel3 artifacts
+        uses: actions/download-artifact@v6
+        with:
+          pattern: garnet-*-AnyKernel3
+          path: collected/ak3
+
+      - name: Download metadata artifacts
+        uses: actions/download-artifact@v6
+        with:
+          pattern: garnet-*-metadata
+          path: collected/metadata
+
+      - name: Download manager artifacts
+        if: needs.prepare-gate.outputs.manager_count != '0'
+        uses: actions/download-artifact@v6
+        with:
+          pattern: garnet-*-manager
+          path: collected/managers
+
+      - name: Download validation reports
+        uses: actions/download-artifact@v6
+        with:
+          pattern: validation-*
+          path: collected/validation
+
+      - name: Collect release artifacts
+        shell: bash
+        env:
+          VARIANTS: ${{ needs.prepare-gate.outputs.variants }}
+        run: |
+          python3 scripts/pipeline_tools.py collect \
+            --collected-dir collected \
+            --output-dir dist/release \
+            --variants "$VARIANTS"
+
+      - name: Upload release collection
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-collection
+          path: dist/release/*
+          if-no-files-found: error
+
+  checksums:
+    name: Checksums & provenance
+    needs: collect-artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download release collection
+        uses: actions/download-artifact@v6
+        with:
+          name: release-collection
+          path: release
+
+      - name: Compute checksums
+        shell: bash
+        run: |
+          python3 scripts/pipeline_tools.py checksums \
+            --release-dir release \
+            --checksums-file dist/checksums/SHA256SUMS \
+            --provenance-file dist/checksums/provenance.json
+
+      - name: Upload checksums
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-checksums
+          path: dist/checksums/*
+          if-no-files-found: error
+
+  build-summary:
+    name: Build summary
+    needs: [prepare-gate, collect-artifacts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download release collection
+        uses: actions/download-artifact@v6
+        with:
+          name: release-collection
+          path: release
+
+      - name: Generate build summary
+        shell: bash
+        run: |
+          python3 scripts/pipeline_tools.py summary \
+            --release-dir release \
+            --output dist/summary/summary.md
+
+      - name: Upload build summary
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-summary
+          path: dist/summary/summary.md
+          if-no-files-found: error
+
+  notify:
+    name: Telegram notification
+    needs: [prepare-gate, build-summary]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download build summary
+        uses: actions/download-artifact@v6
+        with:
+          name: build-summary
+          path: summary
+
+      - name: Send Telegram notification
+        continue-on-error: true
+        shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+            echo "Telegram non configurato: notifica saltata."
+            exit 0
+          fi
+          message="$(head -c 3900 summary/summary.md)"
+          curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${message}" >/dev/null
+          echo "Notifica Telegram inviata."
+
+  release-prep:
+    name: Release preparation
+    needs: [prepare-gate, collect-artifacts, checksums, build-summary]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download release collection
+        uses: actions/download-artifact@v6
+        with:
+          name: release-collection
+          path: collection
+
+      - name: Download checksums
+        uses: actions/download-artifact@v6
+        with:
+          name: release-checksums
+          path: checksums
+
+      - name: Download build summary
+        uses: actions/download-artifact@v6
+        with:
+          name: build-summary
+          path: summary
+
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          python3 scripts/pipeline_tools.py release-prep \
+            --collection-dir collection \
+            --checksums-dir checksums \
+            --summary-file summary/summary.md \
+            --output-dir dist/release-ready
+
+      - name: Upload release-ready bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-ready
+          path: dist/release-ready/*
+          if-no-files-found: error
+
+  finalize:
+    name: Finalize release gate
+    needs:
+      - prepare-gate
+      - collect-artifacts
+      - checksums
+      - build-summary
+      - notify
+      - release-prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download release-ready bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: release-ready
+          path: release-ready
+
+      - name: Verify release gate
+        shell: bash
+        run: |
+          python3 scripts/pipeline_tools.py finalize \
+            --release-ready-dir release-ready \
+            --output dist/final/release-gate.json
+
+      - name: Compute release tag
+        id: tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG:-garnet-${RUN_NUMBER}}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $tag"
+
+      - name: Upload release gate
+        uses: actions/upload-artifact@v6
+        with:
+          name: final-release
+          path: dist/final/*
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: finalize
+    if: ${{ inputs.publish_release == true }}
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Download release-ready bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: release-ready
+          path: release-ready
+
+      - name: Download release gate
+        uses: actions/download-artifact@v6
+        with:
+          name: final-release
+          path: final
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN || secrets.TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.finalize.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release-ready/release-assets/*)
+          [ "${#assets[@]}" -gt 0 ] || { echo "::error::Nessun asset da pubblicare"; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --title "Garnet Kernel $TAG" \
+              --notes-file release-ready/RELEASE_NOTES.md
+          fi
+
+  complete:
+    name: Pipeline complete
+    needs: [finalize, release]
+    if: ${{ always() && needs.finalize.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Write completion report
+        shell: bash
+        env:
+          TAG: ${{ needs.finalize.outputs.tag }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/complete
+          cat > dist/complete/pipeline-complete.txt <<EOF
+          tag=${TAG}
+          release_result=${RELEASE_RESULT}
+          status=success
+          EOF
+          cat dist/complete/pipeline-complete.txt
+
+      - name: Upload completion report
+        uses: actions/upload-artifact@v6
+        with:
+          name: pipeline-complete
+          path: dist/complete/pipeline-complete.txt
           if-no-files-found: error

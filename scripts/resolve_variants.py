@@ -448,14 +448,25 @@ def main():
 
     variants = parse_variants(args.variants)
     entries = [build_entry(variant) for variant in variants]
+    manager_entries = [entry for entry in entries if entry["has_manager"] == "true"]
+    manager_variants = [entry["variant"] for entry in manager_entries]
     matrix = {"include": entries}
+    manager_matrix = {"include": manager_entries}
     matrix_json = json.dumps(matrix, separators=(",", ":"))
+    manager_matrix_json = json.dumps(manager_matrix, separators=(",", ":"))
     print(f"Varianti selezionate ({len(entries)}): {', '.join(variants)}", file=sys.stderr)
+    print(
+        f"Manager da scaricare ({len(manager_entries)}): {', '.join(manager_variants) or 'nessuno'}",
+        file=sys.stderr,
+    )
     if args.output:
         with open(args.output, "a", encoding="utf-8") as out:
             out.write(f"matrix={matrix_json}\n")
+            out.write(f"manager_matrix={manager_matrix_json}\n")
             out.write(f"count={len(entries)}\n")
+            out.write(f"manager_count={len(manager_entries)}\n")
             out.write(f"variants={','.join(variants)}\n")
+            out.write(f"manager_variants={','.join(manager_variants)}\n")
     else:
         print(matrix_json)
 
