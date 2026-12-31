@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,7 +22,18 @@ KNOWN_KEYS = (
     "sukisu_susfs",
     "finasu",
     "finasu_susfs",
+    "clang",
+    "rust",
+    "clang_tools",
+    "build_tools",
 )
+
+DEFAULT_TOOLCHAINS = {
+    "clang": "android-17.0.0_r1",
+    "rust": "android-17.0.0_r1",
+    "clang_tools": "android-17.0.0_r1",
+    "build_tools": "main-kernel-2025",
+}
 
 
 def validate_branch(key: str, value: str) -> str:
@@ -72,10 +84,18 @@ def main() -> None:
 
     overrides = parse_overrides(args.input)
     compact = json.dumps(overrides, separators=(",", ":"))
+    effective_toolchains = {
+        key: overrides.get(key) or default
+        for key, default in DEFAULT_TOOLCHAINS.items()
+    }
+    toolchain_key = hashlib.sha256(
+        json.dumps(effective_toolchains, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:12]
     print(f"Branch overrides: {compact or 'nessuno (default repo)'}", file=sys.stderr)
     if args.output:
         with open(args.output, "a", encoding="utf-8") as out:
             out.write(f"branches={compact}\n")
+            out.write(f"toolchain_key={toolchain_key}\n")
     else:
         print(compact)
 

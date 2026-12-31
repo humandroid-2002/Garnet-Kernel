@@ -8,9 +8,9 @@ on:
         required: false
         type: string
       branches:
-        description: "Override branch separati da virgola: kernel,devicetree,modules,anykernel3,ksu,ksu_susfs,ksun,ksun_susfs,bakasu,bakasu_susfs,sukisu,sukisu_susfs,finasu,finasu_susfs (es. kernel=garnet-17,ksun_susfs=dev-susfs; vuoto = default repo)"
+        description: "Branch/ref per componente (chiave=valore separati da virgola): kernel,devicetree,modules,anykernel3,ksu,ksu_susfs,ksun,ksun_susfs,bakasu,bakasu_susfs,sukisu,sukisu_susfs,finasu,finasu_susfs,clang,rust,clang_tools,build_tools"
         required: false
-        default: "kernel=garnet-17,devicetree=garnet-17,modules=garnet-17"
+        default: "kernel=garnet-17,devicetree=garnet-17,modules=garnet-17,anykernel3=sm7435,ksu=main,ksu_susfs=main,ksun=dev,ksun_susfs=dev,bakasu=main,bakasu_susfs=main,sukisu=main,sukisu_susfs=main,finasu=master,finasu_susfs=master,clang=android-17.0.0_r1,rust=android-17.0.0_r1,clang_tools=android-17.0.0_r1,build_tools=main-kernel-2025"
         type: string
       build_vanilla:
         description: Vanilla (kernel pulito)
@@ -154,6 +154,7 @@ jobs:
     outputs:
       variants: ${{ steps.selection.outputs.variants }}
       branches: ${{ steps.branches.outputs.branches }}
+      toolchain_key: ${{ steps.branches.outputs.toolchain_key }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -251,17 +252,23 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/garnet-toolchains
-          key: garnet-toolchains-android17-r563880c-v1
+          key: garnet-toolchains-android17-r563880c-v2-${{ needs.validate-inputs.outputs.toolchain_key }}
 
       - name: Download toolchains
         if: steps.cache-toolchains.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          BRANCH_OVERRIDES: ${{ needs.validate-inputs.outputs.branches }}
         run: |
           set -euo pipefail
           TC="$HOME/.cache/garnet-toolchains"
           mkdir -p "$TC"
           git config --global http.lowSpeedLimit 1000
           git config --global http.lowSpeedTime 300
+
+          get_ref() {
+            python3 -c 'import json, os, sys; data = json.loads(os.environ.get("BRANCH_OVERRIDES") or "{}"); print(data.get(sys.argv[1]) or sys.argv[2])' "$1" "$2"
+          }
 
           fetch_aosp() {
             local name="$1" repo="$2" ref="$3" path="$4"
@@ -286,13 +293,13 @@ jobs:
           }
 
           fetch_aosp clang platform/prebuilts/clang/host/linux-x86 \
-            android-17.0.0_r1 clang-r563880c
+            "$(get_ref clang android-17.0.0_r1)" clang-r563880c
           fetch_aosp rust platform/prebuilts/rust-toolchain/linux-x86 \
-            android-17.0.0_r1 1.93.1
+            "$(get_ref rust android-17.0.0_r1)" 1.93.1
           fetch_aosp clang-tools platform/prebuilts/clang-tools \
-            android-17.0.0_r1 linux-x86
+            "$(get_ref clang_tools android-17.0.0_r1)" linux-x86
           fetch_aosp kernel-build-tools kernel/prebuilts/build-tools \
-            main-kernel-2025 linux-x86
+            "$(get_ref build_tools main-kernel-2025)" linux-x86
 
           test -x "$TC/clang/clang-r563880c/bin/clang"
           test -x "$TC/rust/1.93.1/bin/rustc"
@@ -305,7 +312,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/garnet-toolchains
-          key: garnet-toolchains-android17-r563880c-v1
+          key: garnet-toolchains-android17-r563880c-v2-${{ needs.validate-inputs.outputs.toolchain_key }}
 
   resolve:
     name: Resolve sources & managers
@@ -350,6 +357,7 @@ jobs:
       variants: ${{ needs.resolve.outputs.variants }}
       manager_variants: ${{ needs.resolve.outputs.manager_variants }}
       branches: ${{ needs.validate-inputs.outputs.branches }}
+      toolchain_key: ${{ needs.validate-inputs.outputs.toolchain_key }}
     steps:
       - name: Verify preparation outputs
         shell: bash
@@ -413,7 +421,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/garnet-toolchains
-          key: garnet-toolchains-android17-r563880c-v1
+          key: garnet-toolchains-android17-r563880c-v2-${{ needs.prepare-gate.outputs.toolchain_key }}
           fail-on-cache-miss: true
 
       - name: Restore ccache
