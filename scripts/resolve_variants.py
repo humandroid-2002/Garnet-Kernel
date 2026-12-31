@@ -45,7 +45,6 @@ VARIANT_SPECS = {
         "susfs": True,
         "manager_key": "KernelSU-Next",
         "root_repo": "pershoot/KernelSU-Next",
-        "root_branch": "dev-susfs",
     },
     "BAKASU": {"root_variant": "BakaSU", "enable_ksu": True, "susfs": False},
     "BAKASU_SUSFS": {"root_variant": "BakaSU", "enable_ksu": True, "susfs": True},
@@ -55,7 +54,6 @@ VARIANT_SPECS = {
         "enable_ksu": True,
         "susfs": True,
         "root_repo": "SukiSU-Nova/SukiSU-Nova",
-        "root_branch": "builtin",
     },
     "FINASU": {"root_variant": "FinaSU", "enable_ksu": True, "susfs": False},
     "FINASU_SUSFS": {"root_variant": "FinaSU", "enable_ksu": True, "susfs": True},
@@ -71,7 +69,6 @@ MANAGERS = {
         "include_artifacts": ["manager"],
         "version_artifact": "manager",
         "root_repo": "tiann/KernelSU",
-        "root_branch": "main",
         "release_only": False,
     },
     "KernelSU-Next": {
@@ -83,7 +80,6 @@ MANAGERS = {
         "include_artifacts": ["manager", "manager-spoofed"],
         "version_artifact": "manager",
         "root_repo": "KernelSU-Next/KernelSU-Next",
-        "root_branch": "dev",
         "release_only": False,
     },
     "BakaSU": {
@@ -95,7 +91,6 @@ MANAGERS = {
         "include_artifacts": ["Manager-release"],
         "version_artifact": "Manager-release",
         "root_repo": "Baka-SU/BakaSU",
-        "root_branch": "main",
         "release_only": False,
     },
     "FinaSU": {
@@ -107,7 +102,6 @@ MANAGERS = {
         "include_artifacts": ["manager"],
         "version_artifact": "manager",
         "root_repo": "LyraVoid/FinaSU",
-        "root_branch": "master",
         "release_only": False,
         "needs_cert": True,
     },
@@ -115,7 +109,6 @@ MANAGERS = {
         "owner": "SukiSU-Nova",
         "repo": "SukiSU-Nova",
         "root_repo": "SukiSU-Nova/SukiSU-Nova",
-        "root_branch": "main",
         "release_only": True,
         "release_arch": "arm64-v8a",
     },
@@ -166,16 +159,6 @@ def resolve_tag_commit(repo: str, tag: str) -> str:
     if obj["type"] == "tag":
         annotated = get_json(f"{API}/repos/{repo}/git/tags/{obj['sha']}")
         return annotated["object"]["sha"]
-    return obj["sha"]
-
-
-def resolve_branch_head(repo: str, branch: str) -> str:
-    encoded = urllib.parse.quote(branch, safe="")
-    ref = get_json(f"{API}/repos/{repo}/git/ref/heads/{encoded}")
-    obj = ref["object"]
-    while obj["type"] == "tag":
-        annotated = get_json(f"{API}/repos/{repo}/git/tags/{obj['sha']}")
-        obj = annotated["object"]
     return obj["sha"]
 
 
@@ -374,6 +357,24 @@ def resolve_manager(spec: dict):
 MANAGER_CACHE = {}
 
 
+def branch_override(variant: str) -> str:
+    raw = os.environ.get("BRANCH_OVERRIDES", "").strip()
+    if not raw:
+        return ""
+    try:
+        overrides = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"BRANCH_OVERRIDES non valido: {exc}") from exc
+    if not isinstance(overrides, dict):
+        raise SystemExit("BRANCH_OVERRIDES deve essere un oggetto JSON")
+    value = overrides.get(variant.lower(), "")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise SystemExit(f"Branch override non stringa per {variant}")
+    return value.strip()
+
+
 def get_manager(manager_key: str):
     if manager_key not in MANAGER_CACHE:
         MANAGER_CACHE[manager_key] = resolve_manager(MANAGERS[manager_key])
@@ -387,7 +388,7 @@ def build_entry(variant: str):
             "variant": variant,
             "root_variant": "none",
             "root_repo": "",
-            "root_ref": "",
+            "root_branch": "",
             "enable_ksu": "false",
             "susfs": "false",
             "has_manager": "false",
@@ -409,14 +410,13 @@ def build_entry(variant: str):
     manager_key = vspec.get("manager_key", vspec["root_variant"])
     manager = get_manager(manager_key)
     root_repo = vspec.get("root_repo", MANAGERS[manager_key]["root_repo"])
-    root_branch = vspec.get("root_branch", MANAGERS[manager_key]["root_branch"])
-    root_ref = resolve_branch_head(root_repo, root_branch)
+    root_branch = branch_override(variant)
 
     entry = {
         "variant": variant,
         "root_variant": vspec["root_variant"],
         "root_repo": root_repo,
-        "root_ref": root_ref,
+        "root_branch": root_branch,
         "enable_ksu": "true",
         "susfs": "true" if vspec["susfs"] else "false",
         "has_manager": "true",

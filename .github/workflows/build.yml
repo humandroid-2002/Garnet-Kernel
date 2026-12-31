@@ -7,24 +7,11 @@ on:
         description: GitHub token con accesso ai repo kernel/modules
         required: false
         type: string
-      preset:
-        description: "Tutte (usa le caselle sotto) oppure una singola variante"
-        required: true
-        default: Tutte
-        type: choice
-        options:
-          - Tutte
-          - Vanilla
-          - KSU
-          - KSU_SUSFS
-          - KSUN
-          - KSUN_SUSFS
-          - BAKASU
-          - BAKASU_SUSFS
-          - SUKISU
-          - SUKISU_SUSFS
-          - FINASU
-          - FINASU_SUSFS
+      branches:
+        description: "Override branch separati da virgola: kernel,devicetree,modules,anykernel3,ksu,ksu_susfs,ksun,ksun_susfs,bakasu,bakasu_susfs,sukisu,sukisu_susfs,finasu,finasu_susfs (es. kernel=garnet-17,ksun_susfs=dev-susfs; vuoto = default repo)"
+        required: false
+        default: "kernel=garnet-17,devicetree=garnet-17,modules=garnet-17"
+        type: string
       build_vanilla:
         description: Vanilla (kernel pulito)
         required: false
@@ -155,13 +142,9 @@ concurrency:
 
 env:
   KERNEL_REPO: humandroid-2002/android_kernel_xiaomi_sm7435
-  KERNEL_REF: 0a97cd25c00262fbeecb52cadcd11b4b53d9aca0
   DEVTREE_REPO: humandroid-2002/android_kernel_xiaomi_sm7435-devicetrees
-  DEVTREE_REF: 96a97e643a7be431e43de4271e84b9735a86919c
   MODULES_REPO: humandroid-2002/android_kernel_xiaomi_sm7435-modules
-  MODULES_REF: 8df9505199665ddd7c3a8e17f64a54e2ecf22195
   ANYKERNEL3_REPO: humandroid-2002/AnyKernel3
-  ANYKERNEL3_REF: 442c8dde8c1ed251dacebdc084ab5ea7cb7c3f26
 
 jobs:
   validate-inputs:
@@ -170,6 +153,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       variants: ${{ steps.selection.outputs.variants }}
+      branches: ${{ steps.branches.outputs.branches }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -185,11 +169,17 @@ jobs:
             exit 1
           fi
 
+      - name: Parse branch overrides
+        id: branches
+        shell: bash
+        env:
+          BRANCH_INPUT: ${{ inputs.branches }}
+        run: python3 scripts/branch_overrides.py --input "$BRANCH_INPUT" --output "$GITHUB_OUTPUT"
+
       - name: Compose variant selection
         id: selection
         shell: bash
         env:
-          PRESET: ${{ inputs.preset }}
           BUILD_VANILLA: ${{ inputs.build_vanilla }}
           BUILD_KSU: ${{ inputs.build_ksu }}
           BUILD_KSU_SUSFS: ${{ inputs.build_ksu_susfs }}
@@ -203,29 +193,25 @@ jobs:
           BUILD_FINASU_SUSFS: ${{ inputs.build_finasu_susfs }}
         run: |
           set -euo pipefail
-          if [ "$PRESET" != "Tutte" ] && [ "$PRESET" != "all" ]; then
-            selected="$PRESET"
-          else
-            selected=""
-            append_variant() {
-              if [ "$1" = "true" ]; then
-                selected="${selected:+$selected,}$2"
-              fi
-            }
-            append_variant "$BUILD_VANILLA" Vanilla
-            append_variant "$BUILD_KSU" KSU
-            append_variant "$BUILD_KSU_SUSFS" KSU_SUSFS
-            append_variant "$BUILD_KSUN" KSUN
-            append_variant "$BUILD_KSUN_SUSFS" KSUN_SUSFS
-            append_variant "$BUILD_BAKASU" BAKASU
-            append_variant "$BUILD_BAKASU_SUSFS" BAKASU_SUSFS
-            append_variant "$BUILD_SUKISU" SUKISU
-            append_variant "$BUILD_SUKISU_SUSFS" SUKISU_SUSFS
-            append_variant "$BUILD_FINASU" FINASU
-            append_variant "$BUILD_FINASU_SUSFS" FINASU_SUSFS
-          fi
+          selected=""
+          append_variant() {
+            if [ "$1" = "true" ]; then
+              selected="${selected:+$selected,}$2"
+            fi
+          }
+          append_variant "$BUILD_VANILLA" Vanilla
+          append_variant "$BUILD_KSU" KSU
+          append_variant "$BUILD_KSU_SUSFS" KSU_SUSFS
+          append_variant "$BUILD_KSUN" KSUN
+          append_variant "$BUILD_KSUN_SUSFS" KSUN_SUSFS
+          append_variant "$BUILD_BAKASU" BAKASU
+          append_variant "$BUILD_BAKASU_SUSFS" BAKASU_SUSFS
+          append_variant "$BUILD_SUKISU" SUKISU
+          append_variant "$BUILD_SUKISU_SUSFS" SUKISU_SUSFS
+          append_variant "$BUILD_FINASU" FINASU
+          append_variant "$BUILD_FINASU_SUSFS" FINASU_SUSFS
           if [ -z "$selected" ]; then
-            echo "::error title=Nessuna variante::Seleziona una variante dal menu oppure spunta almeno una casella."
+            echo "::error title=Nessuna variante::Spunta almeno una variante."
             exit 1
           fi
           echo "variants=$selected" >> "$GITHUB_OUTPUT"
@@ -300,13 +286,13 @@ jobs:
           }
 
           fetch_aosp clang platform/prebuilts/clang/host/linux-x86 \
-            29182889399818f97baa65ea238c80e8117981eb clang-r563880c
+            android-17.0.0_r1 clang-r563880c
           fetch_aosp rust platform/prebuilts/rust-toolchain/linux-x86 \
-            fa2b1777b1f5c0471bb54ad4026feb1f6e94ea70 1.93.1
+            android-17.0.0_r1 1.93.1
           fetch_aosp clang-tools platform/prebuilts/clang-tools \
-            6d1683899a1fbb8e46424a231412b7cfe0151e28 linux-x86
+            android-17.0.0_r1 linux-x86
           fetch_aosp kernel-build-tools kernel/prebuilts/build-tools \
-            811c6e2938d53b3c318d7635b03931601a68c765 linux-x86
+            main-kernel-2025 linux-x86
 
           test -x "$TC/clang/clang-r563880c/bin/clang"
           test -x "$TC/rust/1.93.1/bin/rustc"
@@ -344,6 +330,7 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
           GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
           SELECTED_VARIANTS: ${{ needs.validate-inputs.outputs.variants }}
+          BRANCH_OVERRIDES: ${{ needs.validate-inputs.outputs.branches }}
         run: |
           set -euo pipefail
           python3 scripts/resolve_variants.py \
@@ -362,6 +349,7 @@ jobs:
       manager_count: ${{ needs.resolve.outputs.manager_count }}
       variants: ${{ needs.resolve.outputs.variants }}
       manager_variants: ${{ needs.resolve.outputs.manager_variants }}
+      branches: ${{ needs.validate-inputs.outputs.branches }}
     steps:
       - name: Verify preparation outputs
         shell: bash
@@ -437,7 +425,25 @@ jobs:
             garnet-ccache-v2-${{ matrix.variant }}-
             garnet-ccache-v2-
 
-      - name: Clone pinned kernel sources
+      - name: Export branch overrides
+        shell: bash
+        env:
+          BRANCH_OVERRIDES: ${{ needs.prepare-gate.outputs.branches }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json
+          import os
+          data = json.loads(os.environ.get("BRANCH_OVERRIDES") or "{}")
+          for key, env_name in (
+              ("kernel", "KERNEL_BRANCH"),
+              ("devicetree", "DEVTREE_BRANCH"),
+              ("modules", "MODULES_BRANCH"),
+              ("anykernel3", "ANYKERNEL3_BRANCH"),
+          ):
+              print(f"{env_name}={data.get(key, '')}")
+          PY
+
+      - name: Clone latest kernel sources
         shell: bash
         env:
           GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
@@ -452,16 +458,24 @@ jobs:
           rm -rf "$SRC"
           mkdir -p "$SRC"
 
-          clone_pinned() {
-            local name="$1" repo="$2" ref="$3" keep_git="${4:-false}"
+          clone_latest() {
+            local name="$1" repo="$2" branch="${3:-}" keep_git="${4:-false}"
             local dest="$SRC/$name"
             local auth
-            echo "==> $name @ $ref"
+            if [ -n "$branch" ]; then
+              echo "==> $name @ $branch (latest)"
+            else
+              echo "==> $name @ default branch (latest)"
+            fi
             git init -q "$dest"
             git -C "$dest" remote add origin "https://github.com/$repo.git"
             auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
             git -C "$dest" config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
-            git -C "$dest" fetch --depth 1 origin "$ref"
+            if [ -n "$branch" ]; then
+              git -C "$dest" fetch --depth 1 origin "$branch"
+            else
+              git -C "$dest" fetch --depth 1 origin HEAD
+            fi
             git -C "$dest" checkout -q --detach FETCH_HEAD
             echo "    $(git -C "$dest" rev-parse HEAD)"
             git -C "$dest" config --unset-all http.https://github.com/.extraheader || true
@@ -470,36 +484,39 @@ jobs:
             fi
           }
 
-          clone_pinned sm7435 "$KERNEL_REPO" "$KERNEL_REF" true
-          clone_pinned sm7435-devicetrees "$DEVTREE_REPO" "$DEVTREE_REF" false
-          clone_pinned sm7435-modules "$MODULES_REPO" "$MODULES_REF" false
-          clone_pinned AnyKernel3 "$ANYKERNEL3_REPO" "$ANYKERNEL3_REF" false
+          clone_latest sm7435 "$KERNEL_REPO" "${KERNEL_BRANCH:-}" true
+          clone_latest sm7435-devicetrees "$DEVTREE_REPO" "${DEVTREE_BRANCH:-}" false
+          clone_latest sm7435-modules "$MODULES_REPO" "${MODULES_BRANCH:-}" false
+          clone_latest AnyKernel3 "$ANYKERNEL3_REPO" "${ANYKERNEL3_BRANCH:-}" false
 
           test "$(realpath "$SRC/sm7435/arch/arm64/boot/dts/vendor")" = "$SRC/sm7435-devicetrees"
           ls -ld "$SRC/sm7435/arch/arm64/boot/dts/vendor"
           df -h /
 
-      - name: Clone root manager source
+      - name: Clone latest root manager source
         if: matrix.enable_ksu == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ inputs.token || secrets.GH_TOKEN || secrets.TOKEN }}
           ROOT_REPO: ${{ matrix.root_repo }}
-          ROOT_REF: ${{ matrix.root_ref }}
+          ROOT_BRANCH: ${{ matrix.root_branch }}
         run: |
           set -euo pipefail
           [ -n "$ROOT_REPO" ] || { echo "::error::root_repo mancante"; exit 1; }
-          [ -n "$ROOT_REF" ] || { echo "::error::root_ref mancante"; exit 1; }
           dest="$GITHUB_WORKSPACE/src/KernelSU"
           rm -rf "$dest"
           git init -q "$dest"
           git -C "$dest" remote add origin "https://github.com/$ROOT_REPO.git"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -C "$dest" config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
-          echo "==> $ROOT_REPO @ $ROOT_REF"
-          git -C "$dest" fetch --filter=blob:none --tags origin "$ROOT_REF"
+          if [ -n "$ROOT_BRANCH" ]; then
+            echo "==> $ROOT_REPO @ $ROOT_BRANCH (latest)"
+            git -C "$dest" fetch --depth 1 origin "$ROOT_BRANCH"
+          else
+            echo "==> $ROOT_REPO @ default branch (latest)"
+            git -C "$dest" fetch --depth 1 origin HEAD
+          fi
           git -C "$dest" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$dest" rev-parse HEAD)" = "$ROOT_REF"
           git -C "$dest" config --unset-all http.https://github.com/.extraheader || true
           echo "    $(git -C "$dest" rev-parse HEAD)"
 
