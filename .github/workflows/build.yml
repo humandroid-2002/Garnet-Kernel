@@ -1077,6 +1077,7 @@ jobs:
             --collection-dir collection \
             --checksums-dir checksums \
             --summary-file summary/summary.md \
+            --changelog-file changelog.yml \
             --output-dir dist/release-ready
 
       - name: Upload release-ready bundle

@@ -740,11 +740,94 @@ def cmd_summary(args):
     return 0 if all_passed else 1
 
 
+def parse_changelog_entry(raw_value, source, lineno):
+    value = raw_value.strip()
+    if value.startswith('"'):
+        end = None
+        escaped = False
+        for index in range(1, len(value)):
+            char = value[index]
+            if escaped:
+                escaped = False
+                continue
+            if char == "\\":
+                escaped = True
+                continue
+            if char == '"':
+                end = index
+                break
+        if end is None:
+            raise ValueError(f"{source}:{lineno}: stringa YAML non terminata")
+        trailing = value[end + 1:].strip()
+        if trailing and not trailing.startswith("#"):
+            raise ValueError(f"{source}:{lineno}: testo non valido dopo la stringa YAML")
+        try:
+            parsed = json.loads(value[: end + 1])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{source}:{lineno}: stringa YAML non valida: {exc}") from exc
+    elif value.startswith("'"):
+        end = None
+        index = 1
+        while index < len(value):
+            if value[index] == "'":
+                if index + 1 < len(value) and value[index + 1] == "'":
+                    index += 2
+                    continue
+                end = index
+                break
+            index += 1
+        if end is None:
+            raise ValueError(f"{source}:{lineno}: stringa YAML non terminata")
+        trailing = value[end + 1:].strip()
+        if trailing and not trailing.startswith("#"):
+            raise ValueError(f"{source}:{lineno}: testo non valido dopo la stringa YAML")
+        parsed = value[1:end].replace("''", "'")
+    else:
+        parsed = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+    if not isinstance(parsed, str) or not parsed:
+        raise ValueError(f"{source}:{lineno}: voce del changelog vuota")
+    return parsed
+
+
+def load_changelog_entries(path):
+    if not path:
+        return []
+    changelog_path = Path(path)
+    if not changelog_path.is_file():
+        return []
+    entries = []
+    in_changelog = False
+    for lineno, raw_line in enumerate(
+        changelog_path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not in_changelog:
+            if re.fullmatch(r"changelog\s*:\s*(?:\[\s*\]\s*)?(?:#.*)?", stripped):
+                in_changelog = True
+                continue
+            raise ValueError(
+                f"{changelog_path}:{lineno}: attesa la chiave 'changelog:', trovato: {stripped}"
+            )
+        if not raw_line[0].isspace() or not stripped.startswith("- "):
+            raise ValueError(
+                f"{changelog_path}:{lineno}: attesa una voce di lista YAML sotto 'changelog:'"
+            )
+        entries.append(parse_changelog_entry(stripped[2:], changelog_path, lineno))
+    return entries
+
+
 def cmd_release_prep(args):
     collection = Path(args.collection_dir)
     checksums_dir = Path(args.checksums_dir)
     output = Path(args.output_dir)
     manifest = load_json(collection / "manifest.json")
+    try:
+        changelog_entries = load_changelog_entries(args.changelog_file)
+    except ValueError as exc:
+        print(f"::error::Changelog non valido: {exc}", file=sys.stderr)
+        return 1
     assets = output / "release-assets"
     if output.exists():
         shutil.rmtree(output)
@@ -783,9 +866,12 @@ def cmd_release_prep(args):
         f"Run `{workflow.get('run_id', 'n/a')}` attempt `{workflow.get('run_attempt', 'n/a')}`  ",
         f"Commit `{workflow.get('sha', 'n/a')}` on `{workflow.get('ref', 'n/a')}`",
         "",
-        "## Assets",
-        "",
     ]
+    if changelog_entries:
+        lines.extend(["## Modifiche e fix", ""])
+        lines.extend(f"- {entry}" for entry in changelog_entries)
+        lines.append("")
+    lines.extend(["## Assets", ""])
     for item in manifest.get("variants", []):
         lines.append(f"- `{item['zip']}` ({human_bytes(item['zip_bytes'])})")
         for apk in item.get("manager_apks", []):
@@ -945,6 +1031,7 @@ def build_parser():
     prep.add_argument("--collection-dir", required=True)
     prep.add_argument("--checksums-dir", required=True)
     prep.add_argument("--summary-file", default="")
+    prep.add_argument("--changelog-file", default="")
     prep.add_argument("--output-dir", required=True)
     prep.set_defaults(func=cmd_release_prep)
 
