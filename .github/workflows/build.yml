@@ -10,7 +10,7 @@ on:
       branches:
         description: "Branch/ref per componente (chiave=valore separati da virgola): kernel,devicetree,modules,anykernel3,ksu,ksu_susfs,ksun,ksun_susfs,bakasu,bakasu_susfs,sukisu,sukisu_susfs,finasu,finasu_susfs,clang,rust,clang_tools,build_tools"
         required: false
-        default: "kernel=garnet-17,devicetree=garnet-17,modules=garnet-17,anykernel3=sm7435,ksu=main,ksu_susfs=main,ksun=dev,ksun_susfs=dev,bakasu=main,bakasu_susfs=main,sukisu=main,sukisu_susfs=main,finasu=master,finasu_susfs=master,clang=android-17.0.0_r1,rust=android-17.0.0_r1,clang_tools=android-17.0.0_r1,build_tools=main-kernel-2025"
+        default: "kernel=garnet-17,devicetree=garnet-17,modules=garnet-17,anykernel3=sm7435,ksu=main,ksu_susfs=main,ksun=dev,ksun_susfs=dev-susfs,bakasu=main,bakasu_susfs=main,sukisu=main,sukisu_susfs=builtin,finasu=master,finasu_susfs=master,clang=android-17.0.0_r1,rust=android-17.0.0_r1,clang_tools=android-17.0.0_r1,build_tools=main-kernel-2025"
         type: string
       build_vanilla:
         description: Vanilla (kernel pulito)

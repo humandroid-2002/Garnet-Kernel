@@ -45,6 +45,7 @@ VARIANT_SPECS = {
         "susfs": True,
         "manager_key": "KernelSU-Next",
         "root_repo": "pershoot/KernelSU-Next",
+        "root_branch": "dev-susfs",
     },
     "BAKASU": {"root_variant": "BakaSU", "enable_ksu": True, "susfs": False},
     "BAKASU_SUSFS": {"root_variant": "BakaSU", "enable_ksu": True, "susfs": True},
@@ -54,6 +55,7 @@ VARIANT_SPECS = {
         "enable_ksu": True,
         "susfs": True,
         "root_repo": "SukiSU-Nova/SukiSU-Nova",
+        "root_branch": "builtin",
     },
     "FINASU": {"root_variant": "FinaSU", "enable_ksu": True, "susfs": False},
     "FINASU_SUSFS": {"root_variant": "FinaSU", "enable_ksu": True, "susfs": True},
@@ -69,6 +71,7 @@ MANAGERS = {
         "include_artifacts": ["manager"],
         "version_artifact": "manager",
         "root_repo": "tiann/KernelSU",
+        "root_branch": "main",
         "release_only": False,
     },
     "KernelSU-Next": {
@@ -80,6 +83,7 @@ MANAGERS = {
         "include_artifacts": ["manager", "manager-spoofed"],
         "version_artifact": "manager",
         "root_repo": "KernelSU-Next/KernelSU-Next",
+        "root_branch": "dev",
         "release_only": False,
     },
     "BakaSU": {
@@ -91,6 +95,7 @@ MANAGERS = {
         "include_artifacts": ["Manager-release"],
         "version_artifact": "Manager-release",
         "root_repo": "Baka-SU/BakaSU",
+        "root_branch": "main",
         "release_only": False,
     },
     "FinaSU": {
@@ -102,6 +107,7 @@ MANAGERS = {
         "include_artifacts": ["manager"],
         "version_artifact": "manager",
         "root_repo": "LyraVoid/FinaSU",
+        "root_branch": "master",
         "release_only": False,
         "needs_cert": True,
     },
@@ -109,6 +115,7 @@ MANAGERS = {
         "owner": "SukiSU-Nova",
         "repo": "SukiSU-Nova",
         "root_repo": "SukiSU-Nova/SukiSU-Nova",
+        "root_branch": "main",
         "release_only": True,
         "release_arch": "arm64-v8a",
     },
@@ -410,7 +417,9 @@ def build_entry(variant: str):
     manager_key = vspec.get("manager_key", vspec["root_variant"])
     manager = get_manager(manager_key)
     root_repo = vspec.get("root_repo", MANAGERS[manager_key]["root_repo"])
-    root_branch = branch_override(variant)
+    root_branch = branch_override(variant) or vspec.get(
+        "root_branch", MANAGERS[manager_key]["root_branch"]
+    )
 
     entry = {
         "variant": variant,
