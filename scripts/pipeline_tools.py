@@ -137,15 +137,84 @@ def shell_syntax(path):
         return True, "sh non disponibile"
 
 
-def zip_directory(root, destination):
-    root = Path(root)
+def inspect_wrapper_zip(path):
+    try:
+        with zipfile.ZipFile(path) as archive:
+            bad_entry = archive.testzip()
+            if bad_entry:
+                return False, f"CRC error: {bad_entry}"
+            names = archive.namelist()
+            required = [
+                "META-INF/com/google/android/update-binary",
+                "META-INF/com/google/android/updater-script",
+                "payload/erofs.zip",
+            ]
+            missing = [name for name in required if name not in names]
+            if missing:
+                return False, f"missing {', '.join(missing)}"
+            ak3_payloads = sorted(
+                name for name in names if re.fullmatch(r"payload/garnet-[^/]*\.zip", name)
+            )
+            if len(ak3_payloads) != 1:
+                return False, f"expected 1 payload/garnet-*.zip, found {len(ak3_payloads)}"
+            for name in ("payload/erofs.zip", ak3_payloads[0]):
+                if archive.getinfo(name).file_size <= 0:
+                    return False, f"empty {name}"
+            return True, ak3_payloads[0]
+    except (OSError, zipfile.BadZipFile) as exc:
+        return False, str(exc)
+
+
+def inspect_wrapper_dir(path):
+    root = Path(path)
+    if not root.is_dir():
+        return False, f"directory not found: {root}"
+    required = [
+        "META-INF/com/google/android/update-binary",
+        "META-INF/com/google/android/updater-script",
+        "payload/erofs.zip",
+    ]
+    missing = [name for name in required if not (root / name).is_file()]
+    if missing:
+        return False, f"missing {', '.join(missing)}"
+    payload_dir = root / "payload"
+    ak3_payloads = sorted(
+        item.name
+        for item in payload_dir.iterdir()
+        if item.is_file() and re.fullmatch(r"garnet-[^/]*\.zip", item.name)
+    ) if payload_dir.is_dir() else []
+    if len(ak3_payloads) != 1:
+        return False, f"expected 1 payload/garnet-*.zip, found {len(ak3_payloads)}"
+    for name in ("payload/erofs.zip", f"payload/{ak3_payloads[0]}"):
+        if (root / name).stat().st_size <= 0:
+            return False, f"empty {name}"
+    return True, f"payload/{ak3_payloads[0]}"
+
+
+def write_wrapper_zip(source_dir, destination):
+    root = Path(source_dir)
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for item in sorted(root.rglob("*")):
-            if not item.is_file():
-                continue
-            archive.write(item, item.relative_to(root).as_posix())
+    files = sorted(item for item in root.rglob("*") if item.is_file())
+    with zipfile.ZipFile(destination, "w") as archive:
+        for item in files:
+            arcname = item.relative_to(root).as_posix()
+            info = zipfile.ZipInfo.from_file(item, arcname=arcname)
+            info.create_system = 3
+            mode = 0o100755 if arcname == "META-INF/com/google/android/update-binary" else 0o100644
+            info.external_attr = mode << 16
+            data = item.read_bytes()
+            if arcname.startswith("payload/") and arcname.endswith(".zip"):
+                info.compress_type = zipfile.ZIP_STORED
+                archive.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+            else:
+                info.compress_type = zipfile.ZIP_DEFLATED
+                archive.writestr(
+                    info,
+                    data,
+                    compress_type=zipfile.ZIP_DEFLATED,
+                    compresslevel=9,
+                )
 
 
 def cmd_build_metadata(args):
@@ -532,26 +601,58 @@ def cmd_collect(args):
     manifest_variants = []
     manager_zip_entries = []
     ak3_root = collected / "ak3"
+    wrapper_root = collected / "wrapper"
     manager_root = collected / "managers"
     for variant in expected_variants:
         if variant not in metadata_by_variant:
             print(f"::error::Metadata mancante per {variant}", file=sys.stderr)
             return 1
         metadata_path, metadata = metadata_by_variant[variant]
-        ak3_dir = ak3_root / f"garnet-{variant}-AnyKernel3"
+        ak3_dir = ak3_root / f"garnet-{variant}-ak3-inner"
         if not ak3_dir.is_dir() and len(expected_variants) == 1 and (ak3_root / "anykernel.sh").is_file():
             ak3_dir = ak3_root
         if not ak3_dir.is_dir():
             print(f"::error::Artifact AK3 mancante per {variant}: {ak3_dir}", file=sys.stderr)
             return 1
         zip_name = f"garnet-{variant}-AnyKernel3.zip"
+        wrapper_dir = wrapper_root / f"garnet-{variant}-AnyKernel3"
+        wrapper_zip = wrapper_dir / zip_name
+        if not wrapper_zip.is_file() and len(expected_variants) == 1 and (wrapper_root / zip_name).is_file():
+            wrapper_zip = wrapper_root / zip_name
+        wrapper_source_dir = wrapper_dir
+        if not wrapper_zip.is_file():
+            if not wrapper_source_dir.is_dir() and len(expected_variants) == 1 and (wrapper_root / "META-INF").is_dir():
+                wrapper_source_dir = wrapper_root
+            if not wrapper_source_dir.is_dir():
+                print(f"::error::Wrapper mancante per {variant}: {wrapper_dir}", file=sys.stderr)
+                return 1
+            wrapper_ok, wrapper_detail = inspect_wrapper_dir(wrapper_source_dir)
+        else:
+            wrapper_ok, wrapper_detail = inspect_wrapper_zip(wrapper_zip)
+        if not wrapper_ok:
+            print(f"::error::Wrapper non valido per {variant}: {wrapper_detail}", file=sys.stderr)
+            return 1
+        expected_payload = f"payload/{zip_name}"
+        if wrapper_detail != expected_payload:
+            print(
+                f"::error::Payload AK3 inatteso nel wrapper per {variant}: "
+                f"{wrapper_detail} != {expected_payload}",
+                file=sys.stderr,
+            )
+            return 1
         zip_path = output / zip_name
-        zip_directory(ak3_dir, zip_path)
+        if wrapper_zip.is_file():
+            shutil.copy2(wrapper_zip, zip_path)
+        else:
+            write_wrapper_zip(wrapper_source_dir, zip_path)
         zip_sha = sha256_file(zip_path)
         zip_bytes = zip_path.stat().st_size
         metadata["release_zip_name"] = zip_name
         metadata["release_zip_sha256"] = zip_sha
         metadata["release_zip_bytes"] = zip_bytes
+        metadata["artifact"]["zip_name"] = zip_name
+        metadata["artifact"]["zip_sha256"] = zip_sha
+        metadata["artifact"]["zip_bytes"] = zip_bytes
         metadata_out = output / "metadata" / f"{variant}.json"
         write_json(metadata_out, metadata)
         manager_apks = []
@@ -836,6 +937,18 @@ def cmd_release_prep(args):
         zip_path = collection / item["zip"]
         if not zip_path.is_file():
             print(f"::error::ZIP release mancante: {zip_path}", file=sys.stderr)
+            return 1
+        wrapper_ok, wrapper_detail = inspect_wrapper_zip(zip_path)
+        if not wrapper_ok:
+            print(f"::error::ZIP release non valido per {item.get('variant', zip_path.name)}: {wrapper_detail}", file=sys.stderr)
+            return 1
+        expected_payload = f"payload/{zip_path.name}"
+        if wrapper_detail != expected_payload:
+            print(
+                f"::error::Payload AK3 inatteso nel wrapper release per {item.get('variant', zip_path.name)}: "
+                f"{wrapper_detail} != {expected_payload}",
+                file=sys.stderr,
+            )
             return 1
         shutil.copy2(zip_path, assets / zip_path.name)
     managers_zip = manifest.get("managers_zip")

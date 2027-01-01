@@ -615,11 +615,29 @@ jobs:
           ls -lh "$OUT_ZIP"
           sha256sum "$OUT_ZIP"
 
+          unzip -tq "$OUT_ZIP" >/dev/null
+          unzip -Z1 "$OUT_ZIP" | grep -qx 'payload/erofs.zip'
+          test "$(unzip -Z1 "$OUT_ZIP" | grep -cE '^payload/garnet-.*\.zip$')" -eq 1
+          unzip -Z1 "$OUT_ZIP" | grep -qx "payload/garnet-${VARIANT}-AnyKernel3.zip"
+
+          INNER_AK3_ZIP="$RUNNER_TEMP/garnet-${VARIANT}-AnyKernel3-inner.zip"
+          unzip -p "$OUT_ZIP" "payload/garnet-${VARIANT}-AnyKernel3.zip" > "$INNER_AK3_ZIP"
+          test -s "$INNER_AK3_ZIP"
+
           AK3_DIR="$GITHUB_WORKSPACE/dist/ak3-${VARIANT}"
           rm -rf "$AK3_DIR"
           mkdir -p "$AK3_DIR"
-          unzip -q "$OUT_ZIP" -d "$AK3_DIR"
+          unzip -q "$INNER_AK3_ZIP" -d "$AK3_DIR"
           test -f "$AK3_DIR/anykernel.sh"
+
+          WRAPPER_DIR="$GITHUB_WORKSPACE/dist/wrapper-${VARIANT}"
+          rm -rf "$WRAPPER_DIR"
+          mkdir -p "$WRAPPER_DIR"
+          unzip -q "$OUT_ZIP" -d "$WRAPPER_DIR"
+          test -f "$WRAPPER_DIR/META-INF/com/google/android/update-binary"
+          test -f "$WRAPPER_DIR/META-INF/com/google/android/updater-script"
+          test -f "$WRAPPER_DIR/payload/erofs.zip"
+          test -f "$WRAPPER_DIR/payload/garnet-${VARIANT}-AnyKernel3.zip"
 
       - name: Generate build metadata
         shell: bash
@@ -655,11 +673,19 @@ jobs:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: ccache -s || true
 
-      - name: Upload AnyKernel3 zip
+      - name: Upload inner AK3 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: garnet-${{ matrix.variant }}-ak3-inner
+          path: dist/ak3-${{ matrix.variant }}/*
+          if-no-files-found: error
+          compression-level: 9
+
+      - name: Upload AnyKernel3 wrapper artifact
         uses: actions/upload-artifact@v6
         with:
           name: garnet-${{ matrix.variant }}-AnyKernel3
-          path: dist/ak3-${{ matrix.variant }}/*
+          path: dist/wrapper-${{ matrix.variant }}/*
           if-no-files-found: error
           compression-level: 9
 
@@ -730,10 +756,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Download AnyKernel3 artifact
+      - name: Download inner AK3 artifact
         uses: actions/download-artifact@v7
         with:
-          name: garnet-${{ matrix.variant }}-AnyKernel3
+          name: garnet-${{ matrix.variant }}-ak3-inner
           path: artifact
 
       - name: Validate AnyKernel3 layout
@@ -765,10 +791,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Download AnyKernel3 artifact
+      - name: Download inner AK3 artifact
         uses: actions/download-artifact@v7
         with:
-          name: garnet-${{ matrix.variant }}-AnyKernel3
+          name: garnet-${{ matrix.variant }}-ak3-inner
           path: artifact
 
       - name: Validate kernel image and device trees
@@ -800,10 +826,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Download AnyKernel3 artifact
+      - name: Download inner AK3 artifact
         uses: actions/download-artifact@v7
         with:
-          name: garnet-${{ matrix.variant }}-AnyKernel3
+          name: garnet-${{ matrix.variant }}-ak3-inner
           path: artifact
 
       - name: Validate kernel modules
@@ -912,11 +938,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Download AnyKernel3 artifacts
+      - name: Download inner AK3 artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: garnet-*-ak3-inner
+          path: collected/ak3
+
+      - name: Download AnyKernel3 wrapper artifacts
         uses: actions/download-artifact@v7
         with:
           pattern: garnet-*-AnyKernel3
-          path: collected/ak3
+          path: collected/wrapper
 
       - name: Download metadata artifacts
         uses: actions/download-artifact@v7
