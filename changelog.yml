@@ -4,3 +4,4 @@ changelog:
   - "fix UDFPS on LineageOS"
   - "fix wrong ksun-susfs branch"
   - "fix ak3.zip flashing issue on ported roms"
+  - "fix N16 display DPI"
