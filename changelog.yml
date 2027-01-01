@@ -3,3 +3,4 @@ changelog:
   - "fix ak3.zip recovery flash error"
   - "fix UDFPS on LineageOS"
   - "fix wrong ksun-susfs branch"
+  - "fix ak3.zip flashing issue on ported roms"
