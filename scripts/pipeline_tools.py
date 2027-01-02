@@ -145,6 +145,7 @@ def inspect_wrapper_zip(path):
                 return False, f"CRC error: {bad_entry}"
             names = archive.namelist()
             required = [
+                "anykernel.sh",
                 "META-INF/com/google/android/update-binary",
                 "META-INF/com/google/android/updater-script",
                 "payload/erofs.zip",
@@ -157,7 +158,7 @@ def inspect_wrapper_zip(path):
             )
             if len(ak3_payloads) != 1:
                 return False, f"expected 1 payload/garnet-*.zip, found {len(ak3_payloads)}"
-            for name in ("payload/erofs.zip", ak3_payloads[0]):
+            for name in ("anykernel.sh", "payload/erofs.zip", ak3_payloads[0]):
                 if archive.getinfo(name).file_size <= 0:
                     return False, f"empty {name}"
             return True, ak3_payloads[0]
@@ -170,6 +171,7 @@ def inspect_wrapper_dir(path):
     if not root.is_dir():
         return False, f"directory not found: {root}"
     required = [
+        "anykernel.sh",
         "META-INF/com/google/android/update-binary",
         "META-INF/com/google/android/updater-script",
         "payload/erofs.zip",
@@ -185,7 +187,7 @@ def inspect_wrapper_dir(path):
     ) if payload_dir.is_dir() else []
     if len(ak3_payloads) != 1:
         return False, f"expected 1 payload/garnet-*.zip, found {len(ak3_payloads)}"
-    for name in ("payload/erofs.zip", f"payload/{ak3_payloads[0]}"):
+    for name in ("anykernel.sh", "payload/erofs.zip", f"payload/{ak3_payloads[0]}"):
         if (root / name).stat().st_size <= 0:
             return False, f"empty {name}"
     return True, f"payload/{ak3_payloads[0]}"

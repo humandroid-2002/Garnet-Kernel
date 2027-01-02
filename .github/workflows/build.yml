@@ -616,6 +616,7 @@ jobs:
           sha256sum "$OUT_ZIP"
 
           unzip -tq "$OUT_ZIP" >/dev/null
+          unzip -Z1 "$OUT_ZIP" | grep -qx 'anykernel.sh'
           unzip -Z1 "$OUT_ZIP" | grep -qx 'payload/erofs.zip'
           test "$(unzip -Z1 "$OUT_ZIP" | grep -cE '^payload/garnet-.*\.zip$')" -eq 1
           unzip -Z1 "$OUT_ZIP" | grep -qx "payload/garnet-${VARIANT}-AnyKernel3.zip"
@@ -634,10 +635,12 @@ jobs:
           rm -rf "$WRAPPER_DIR"
           mkdir -p "$WRAPPER_DIR"
           unzip -q "$OUT_ZIP" -d "$WRAPPER_DIR"
+          test -f "$WRAPPER_DIR/anykernel.sh"
           test -f "$WRAPPER_DIR/META-INF/com/google/android/update-binary"
           test -f "$WRAPPER_DIR/META-INF/com/google/android/updater-script"
           test -f "$WRAPPER_DIR/payload/erofs.zip"
           test -f "$WRAPPER_DIR/payload/garnet-${VARIANT}-AnyKernel3.zip"
+          cmp -s "$AK3_DIR/anykernel.sh" "$WRAPPER_DIR/anykernel.sh"
 
       - name: Generate build metadata
         shell: bash
